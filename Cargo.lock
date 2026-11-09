@@ -2700,7 +2700,7 @@ dependencies = [
 
 [[package]]
 name = "nanofy"
-version = "1.34.1"
+version = "1.35.0"
 dependencies = [
  "base64 0.22.1",
  "directories",
@@ -2733,6 +2733,7 @@ dependencies = [
  "sys-locale",
  "sysinfo 0.37.2",
  "tokio",
+ "tungstenite",
  "ureq",
  "windows 0.61.3",
  "winit",

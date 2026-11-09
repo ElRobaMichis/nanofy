@@ -71,6 +71,10 @@ pub enum Quality {
     #[default]
     #[serde(alias = "Lossless")]
     High,
+    /// Sin pérdida (FLAC), solo con el motor Soloist (el reproductor oficial de Spotify) y donde
+    /// Spotify lo ofrece. Con el integrado suena como `High`. Se guarda como «Hifi» para que el
+    /// «Lossless» que guardaban las versiones hasta 1.7 siga leyéndose como `High`.
+    Hifi,
 }
 
 impl Quality {
@@ -81,6 +85,7 @@ impl Quality {
             Quality::Low => t("Normal · 96 kbps"),
             Quality::Normal => t("Alta · 160 kbps"),
             Quality::High => t("Muy alta · 320 kbps"),
+            Quality::Hifi => t("Sin pérdida · FLAC"),
         }
     }
 
@@ -89,7 +94,7 @@ impl Quality {
         match self {
             Quality::Low => 96,
             Quality::Normal => 160,
-            Quality::High => 320,
+            Quality::High | Quality::Hifi => 320,
         }
     }
 
@@ -100,7 +105,7 @@ impl Quality {
         match self {
             Quality::Low => Bitrate::Bitrate96,
             Quality::Normal => Bitrate::Bitrate160,
-            Quality::High => Bitrate::Bitrate320,
+            Quality::High | Quality::Hifi => Bitrate::Bitrate320,
         }
     }
 }
@@ -177,6 +182,9 @@ pub struct Settings {
     /// las transiciones del artista; aquí se puede elegir.
     pub crossfade_albums: bool,
     pub autoplay: bool,
+    /// Motor de audio Soloist (el reproductor oficial de Spotify, ver `soloist`): se descarga de
+    /// Spotify y necesita la clave personal del usuario, que no va aquí sino cifrada aparte.
+    pub soloist: bool,
     /// Precarga inteligente: prepara la canción sobre la que pasa el ratón (metadatos y ubicación
     /// del fichero) y la del botón de reproducir apretado, para que suene al instante. Activada de
     /// fábrica; los settings.json de antes no la traen y la toman del valor por defecto.
@@ -266,6 +274,7 @@ impl Default for Settings {
             crossfade_secs: CROSSFADE_SECS_DEFAULT,
             crossfade_albums: false,
             autoplay: true,
+            soloist: false,
             smart_preload: true,
             audio_cache_mb: 256,
             theme: Theme::System,

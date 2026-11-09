@@ -25,6 +25,7 @@ mod model;
 mod pathfinder;
 mod raster;
 mod shell;
+mod soloist;
 mod update;
 mod webauth;
 

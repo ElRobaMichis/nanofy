@@ -90,6 +90,10 @@ pub struct ConnectConfig {
     pub disable_volume: bool,
     /// Number of incremental steps (default: 64)
     pub volume_steps: u16,
+    /// Solo mando: el dispositivo no sale en las listas de Spotify Connect ni se le puede pasar la
+    /// reproducción, pero sigue recibiendo el estado de la cuenta (lo usa Nanofy cuando suena por
+    /// otro reproductor del mismo equipo). Por defecto, no.
+    pub controller_only: bool,
 }
 
 impl Default for ConnectConfig {
@@ -101,6 +105,7 @@ impl Default for ConnectConfig {
             initial_volume: u16::MAX / 2,
             disable_volume: false,
             volume_steps: 64,
+            controller_only: false,
         }
     }
 }
@@ -143,7 +148,7 @@ impl ConnectState {
         let volume_step_size = u16::MAX.checked_div(cfg.volume_steps).unwrap_or(1024);
 
         let device_info = DeviceInfo {
-            can_play: true,
+            can_play: !cfg.controller_only,
             volume: cfg.initial_volume.into(),
             name: cfg.name,
             device_id: session.device_id().to_string(),
@@ -157,11 +162,11 @@ impl ConnectState {
                 disable_volume: cfg.disable_volume,
 
                 gaia_eq_connect_id: true,
-                can_be_player: true,
+                can_be_player: !cfg.controller_only,
                 needs_full_player_state: true,
                 is_observable: true,
-                is_controllable: true,
-                hidden: false,
+                is_controllable: !cfg.controller_only,
+                hidden: cfg.controller_only,
 
                 supports_gzip_pushes: true,
                 // todo: enable after logout handling is implemented, see spirc logout_request

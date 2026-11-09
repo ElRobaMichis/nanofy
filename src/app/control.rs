@@ -400,6 +400,49 @@ impl App {
                 }
                 None => err("falta uri"),
             },
+            // Motor Soloist. La clave se lee de un archivo (no viaja por el control ni queda en
+            // registros); sin `key_file`, la ya guardada.
+            "soloist" => json!({"ok": true, "soloist": soloist_json(&self.soloist, self.settings.soloist)}),
+            "soloist_enable" => {
+                let key = match s(cmd, "key_file") {
+                    Some(path) => match std::fs::read_to_string(path) {
+                        Ok(k) => Some(k.trim().to_string()),
+                        Err(e) => return err(&format!("no se pudo leer key_file: {e}")),
+                    },
+                    None => None,
+                };
+                self.draft = self.settings.clone();
+                self.draft.soloist = true;
+                self.commit_settings(ctx, true);
+                self.backend.send(crate::backend::Cmd::Soloist(crate::soloist::SoloistCmd::Enable { key }));
+                ok()
+            }
+            "soloist_disable" => {
+                self.draft = self.settings.clone();
+                self.draft.soloist = false;
+                self.commit_settings(ctx, true);
+                self.backend.send(crate::backend::Cmd::Soloist(crate::soloist::SoloistCmd::Disable));
+                ok()
+            }
+            "soloist_retry" => {
+                self.backend.send(crate::backend::Cmd::Soloist(crate::soloist::SoloistCmd::Retry));
+                ok()
+            }
+            "soloist_update" => {
+                self.backend.send(crate::backend::Cmd::Soloist(crate::soloist::SoloistCmd::Update));
+                ok()
+            }
+            "queue_drop_context" => {
+                self.queue_drop_context();
+                ok()
+            }
+            "queue_move" => match s(cmd, "uri") {
+                Some(uri) => {
+                    self.queue_move(uri.to_string(), s(cmd, "before").map(str::to_string), s(cmd, "after").map(str::to_string));
+                    ok()
+                }
+                None => err("hace falta uri"),
+            },
             "queue_clear" => {
                 self.queue_clear();
                 ok()
@@ -1736,6 +1779,7 @@ impl App {
             "auth": auth,
             "user": self.user.as_ref().map(|u| json!({"id": u.id, "name": u.display_name, "product": u.product})),
             "device_id": self.device_id,
+            "soloist": soloist_json(&self.soloist, self.settings.soloist),
             "page": page_spec(self.page()),
             "active": match self.active { ActiveTab::Home => "home".to_string(), ActiveTab::Search => "search".to_string(), ActiveTab::Tab(i) => i.to_string() },
             "tabs": self.tabs.iter().map(|t| json!({"page": page_spec(t.page()), "history": t.history.len(), "idx": t.idx, "hidden": t.hidden})).collect::<Vec<_>>(),
@@ -2131,4 +2175,33 @@ mod tests {
         // Un instante anterior al fundido (no debería pasar) no da negativos.
         assert_eq!(transition_json(3, Some(&t), now - Duration::from_secs(5))["last"]["ago_ms"], 0);
     }
+}
+
+/// Estado del motor Soloist para el modo de control (sin la clave, claro).
+fn soloist_json(st: &crate::soloist::Status, enabled: bool) -> Value {
+    use crate::soloist::Phase;
+    let phase = match &st.phase {
+        Phase::Off => "off".to_string(),
+        Phase::Downloading { .. } => "downloading".to_string(),
+        Phase::Starting => "starting".to_string(),
+        Phase::Pairing => "pairing".to_string(),
+        Phase::Ready => "ready".to_string(),
+        Phase::Restarting { attempt } => format!("restarting:{attempt}"),
+        Phase::Failed => "failed".to_string(),
+    };
+    let progress = match &st.phase {
+        Phase::Downloading { done, total } => json!({"done": done, "total": total}),
+        _ => Value::Null,
+    };
+    json!({
+        "enabled": enabled,
+        "phase": phase,
+        "progress": progress,
+        "supported": st.supported,
+        "has_key": st.has_key,
+        "version": st.version,
+        "days_left": st.days_left,
+        "device_id": st.device_id,
+        "message": st.message,
+    })
 }

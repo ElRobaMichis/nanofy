@@ -874,6 +874,13 @@ pub struct App {
     /// En una Jam (participante): la cola mostrada es la compartida de la sesión, no la de la
     /// cuenta; mientras esté activo se ignora la cola del Web API.
     jam_queue_active: bool,
+    /// Motor Soloist (el reproductor oficial de Spotify): su estado, para Ajustes y los avisos.
+    pub soloist: crate::soloist::Status,
+    /// Suena Soloist y su cola (la que él cuenta) es la que se enseña.
+    soloist_queue: bool,
+    /// Id del dispositivo integrado (el de `LoggedIn`): vuelve a ser «este equipo» si Soloist se
+    /// apaga o falla.
+    builtin_device_id: String,
     /// Última petición del historial a Spotify.
     pub recent_at: Instant,
     /// Historial fusionado (clave de invalidación, lista).
@@ -1421,6 +1428,9 @@ impl App {
             playback_saved_at: Instant::now(),
             queue_frozen: false,
             jam_queue_active: false,
+            soloist: Default::default(),
+            soloist_queue: false,
+            builtin_device_id: String::new(),
             recent_at: Instant::now(),
             history_cache: None,
             album_of_pending: None,
@@ -3807,7 +3817,12 @@ impl App {
                     self.api.send(Req::User(username.clone()));
                 }
                 self.auth = Auth::LoggedIn { username };
-                self.device_id = device_id;
+                self.builtin_device_id = device_id.clone();
+                // Con Soloist listo, «este equipo» es él (el integrado queda de mando).
+                self.device_id = match (&self.soloist.phase, &self.soloist.device_id) {
+                    (crate::soloist::Phase::Ready, Some(id)) => id.clone(),
+                    _ => device_id,
+                };
                 // Si la cuenta no es Premium, `NotPremium` llega justo detrás.
                 self.not_premium = false;
                 if self.playback_error.as_ref().is_some_and(|e| e.kind == player_bar::PlaybackErrorKind::NotPremium) {
@@ -3959,6 +3974,7 @@ impl App {
                 self.lyrics_for = None;
                 self.jam = None;
                 self.jam_queue_active = false;
+                self.soloist_queue = false;
                 let volume = self.player.volume;
                 self.player = PlayerState {
                     volume,
@@ -4297,6 +4313,16 @@ impl App {
                 self.api.send(Req::JamQueue { current, next });
             }
             Event::AudioFormat(info) => self.player.audio = Some(info),
+            Event::Soloist(st) => self.on_soloist(st),
+            Event::EngineQueue { current, next, queued } => {
+                // La cola que cuenta Soloist (entera, con lo añadido a mano marcado) manda sobre la
+                // del Web API, como la de una Jam.
+                if self.soloist_routes() && !self.jam_queue_active {
+                    self.soloist_queue = true;
+                    self.queued_local = queued;
+                    self.api.send(Req::JamQueue { current, next });
+                }
+            }
             Event::Crossfade { from, to, ms } => {
                 // La barra ya enseña la nueva (llegaron `TrackChanged` y `Playing`); esto solo se
                 // cuenta para el modo de control.
@@ -5356,7 +5382,7 @@ impl App {
                 self.on_player_state(st);
             }
             // Mientras la cola de la Jam está activa, se ignora la cola del Web API (de la cuenta).
-            Resp::Queue(_) if self.queue_frozen || self.jam_queue_active => {}
+            Resp::Queue(_) if self.queue_frozen || self.jam_queue_active || self.soloist_queue => {}
             Resp::JamQueue(q) => {
                 self.queue = Some(q);
             }
@@ -6405,11 +6431,16 @@ impl App {
                 if let Some(pos) = pos {
                     self.seek(pos);
                 }
-                for u in adds {
-                    self.api.send(Req::AddToQueue(u));
+                // Con Soloist la cola sigue en la cuenta (Spotify la conserva entre sesiones):
+                // añadirla otra vez la duplicaría en cada arranque.
+                let soloist = self.settings.soloist && self.soloist.phase != crate::soloist::Phase::Failed;
+                if !soloist {
+                    for u in adds {
+                        self.api.send(Req::AddToQueue(u));
+                    }
+                    self.api.send(Req::Queue);
+                    self.status(t("Cola actualizada"));
                 }
-                self.api.send(Req::Queue);
-                self.status(t("Cola actualizada"));
             }
         }
         if let Some(t) = self.sleep_at {
@@ -6612,7 +6643,14 @@ impl App {
                         if self.player.remote.is_none() {
                             self.queued_local.push(uri.clone());
                         }
-                        self.api.send(Req::AddToQueue(uri));
+                        // Con Soloist, por su API local: sin gastar la cuota de la Web API (que
+                        // con un 429 dejaba la canción sin añadir). Solo acepta canciones.
+                        if self.soloist_routes() && uri.starts_with("spotify:track:") {
+                            self.backend.send(Cmd::QueueEdit(crate::soloist::QueueEdit::Add { uri }));
+                            self.status(t("Añadida a la cola"));
+                        } else {
+                            self.api.send(Req::AddToQueue(uri));
+                        }
                     }
                 }
                 Action::AddToPlaylist { playlist_id, uri } => {
@@ -6810,6 +6848,11 @@ impl App {
     }
 
     pub fn queue_remove(&mut self, uri: &str) {
+        // Con Soloist se puede quitar cualquiera, también de la lista en curso.
+        if self.soloist_routes() {
+            self.backend.send(Cmd::QueueEdit(crate::soloist::QueueEdit::Remove { uri: uri.to_string() }));
+            return;
+        }
         let Some(i) = self.queued_local.iter().position(|u| u == uri) else {
             self.status_err(t("Solo se pueden quitar las canciones añadidas a la cola desde Nanofy"));
             return;
@@ -6828,12 +6871,54 @@ impl App {
     }
 
     pub fn queue_clear(&mut self) {
+        if self.soloist_routes() {
+            self.backend.send(Cmd::QueueEdit(crate::soloist::QueueEdit::Clear));
+            return;
+        }
         self.queue_rebuild(Vec::new());
+    }
+
+    /// ¿Suena aquí por Soloist? (sus órdenes y su cola mandan).
+    pub fn soloist_routes(&self) -> bool {
+        self.soloist.phase == crate::soloist::Phase::Ready && self.player.remote.is_none()
+    }
+
+    /// Cambia el estado del motor Soloist: listo, su id es «este equipo»; si no, el integrado.
+    fn on_soloist(&mut self, st: crate::soloist::Status) {
+        use crate::soloist::Phase;
+        let was = self.soloist.phase.clone();
+        match (&st.phase, &st.device_id) {
+            (Phase::Ready, Some(id)) => self.device_id = id.clone(),
+            _ if !self.builtin_device_id.is_empty() => self.device_id = self.builtin_device_id.clone(),
+            _ => {}
+        }
+        if st.phase != Phase::Ready && self.soloist_queue {
+            self.soloist_queue = false;
+            self.api.send(Req::Queue);
+        }
+        match (&was, &st.phase) {
+            (w, Phase::Ready) if *w != Phase::Ready => {
+                log::info!("[soloist] listo ({})", st.version.as_deref().unwrap_or("?"));
+                self.status(t("Suena Spotify Soloist, el reproductor oficial de Spotify"));
+            }
+            (Phase::Ready, Phase::Restarting { .. }) => self.status(t("Soloist se detuvo; volviendo a arrancarlo…")),
+            (w, Phase::Failed) if *w != Phase::Failed => {
+                let why = st.message.clone().unwrap_or_default();
+                self.status_err(tr!("Soloist no funciona ({}). Suena el reproductor integrado; puedes reintentarlo en Ajustes.", why));
+            }
+            (_, Phase::Off) if st.message.is_some() => self.status_err(st.message.clone().unwrap_or_default()),
+            _ => {}
+        }
+        self.soloist = st;
     }
 
     /// Quita lo que queda de la lista en curso: sigue la que suena, en su punto, y después solo
     /// lo añadido a la cola (y, con la reproducción automática, canciones parecidas).
     pub fn queue_drop_context(&mut self) {
+        if self.soloist_routes() {
+            self.backend.send(Cmd::QueueEdit(crate::soloist::QueueEdit::DropContext));
+            return;
+        }
         if self.player.remote.is_some() {
             self.status_err(t("La cola solo se puede editar cuando la música suena en Nanofy"));
             return;
@@ -7184,7 +7269,7 @@ impl App {
     /// siguientes (antes, la lista entera en cada intento, y el tick lo intentaba cada fotograma).
     fn build_context_queue(&mut self, key: &str, kind: CtxKind, current: &str) -> bool {
         // En una Jam (o con la cola de muestra) la cola que se ve no es la de este contexto.
-        if self.jam_queue_active || self.queue_frozen {
+        if self.jam_queue_active || self.queue_frozen || self.soloist_queue {
             return true;
         }
         // Ya está la cola exacta de esta pista (la del servidor por Req::Queue, o la guardada al
@@ -9203,7 +9288,10 @@ impl crate::shell::UiApp for App {
         // cierra igual: la copia local de la reproducción ya está guardada y el servidor
         // detecta la desconexión por sí mismo.
         let t = Instant::now();
-        while !self.shutdown_done && t.elapsed() < Duration::from_millis(30) {
+        // Con Soloist sonando se espera su despedida (pausa y «desactivado» confirmados por
+        // Spotify, como mucho 600 ms); la ventana ya está oculta.
+        let budget = if self.soloist_routes() && self.player.now.is_some() { 700 } else { 30 };
+        while !self.shutdown_done && t.elapsed() < Duration::from_millis(budget) {
             while let Ok(msg) = self.rx.try_recv() {
                 if let Msg::Backend(Event::ShutdownDone) = msg {
                     self.shutdown_done = true;

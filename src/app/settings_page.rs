@@ -178,6 +178,9 @@ fn dim(c: Color32, on: bool) -> Color32 {
 /// Una fila de Ajustes. Las mismas sirven para las pestañas y para la búsqueda.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Row {
+    Soloist,
+    SoloistKey,
+    SoloistMore,
     Quality,
     Normalize,
     Loudness,
@@ -214,6 +217,7 @@ struct Section {
 }
 
 const SECTIONS: &[Section] = &[
+    Section { tab: 0, title: tk!("Reproductor"), rows: &[Row::Soloist, Row::SoloistKey, Row::SoloistMore] },
     Section { tab: 0, title: tk!("Sonido"), rows: &[Row::Quality, Row::Normalize, Row::Loudness, Row::Output] },
     Section {
         tab: 0,
@@ -233,6 +237,7 @@ const SECTIONS: &[Section] = &[
 impl Row {
     fn icon(self) -> Option<Icon> {
         Some(match self {
+            Row::Soloist => Icon::Headphones,
             Row::Quality => Icon::Waveform,
             Row::Normalize => Icon::Equalizer,
             Row::Output => Icon::Volume,
@@ -253,13 +258,21 @@ impl Row {
             Row::UpdateCheck => Icon::Refresh,
             Row::Shortcuts => Icon::Keyboard,
             Row::TechInfo => Icon::Chip,
-            Row::Loudness | Row::CrossfadeSecs | Row::CrossfadeAlbums | Row::UpdateAuto | Row::Profile | Row::AppInfo => return None,
+            Row::Loudness
+            | Row::CrossfadeSecs
+            | Row::CrossfadeAlbums
+            | Row::UpdateAuto
+            | Row::Profile
+            | Row::AppInfo
+            | Row::SoloistKey
+            | Row::SoloistMore => return None,
         })
     }
 
     /// Palabras de más para la búsqueda (las técnicas, que no se traducen).
     fn keywords(self) -> &'static str {
         match self {
+            Row::Soloist | Row::SoloistKey | Row::SoloistMore => "soloist spotify lossless flac hifi engine motor player api key",
             Row::Quality => "kbps ogg vorbis flac lossless 320 160 96",
             Row::Normalize | Row::Loudness => "lufs loudness volume volumen",
             Row::Output => "khz hz resampling remuestreo device",
@@ -338,6 +351,8 @@ pub struct SettingsUi {
     name_edit: Option<String>,
     /// El Client ID de la app propia mientras se escribe.
     client_id_edit: Option<String>,
+    /// La clave de Soloist mientras se escribe (no se enseña: campo de contraseña).
+    soloist_key_edit: String,
     drag: Option<Drag>,
     /// Caché de imágenes en disco (portadas, bytes) y su cálculo en marcha.
     image_usage: Option<(u64, u64)>,
@@ -652,6 +667,7 @@ impl App {
     /// Si la fila se enseña (algunas dependen del sistema o de la sesión).
     fn row_shown(&self, r: Row) -> bool {
         match r {
+            Row::SoloistKey | Row::SoloistMore => crate::soloist::install::supported(),
             Row::UpdateAuto => crate::update::can_self_install(),
             Row::DevApp => self.logged_in() || self.api.personal_configured(),
             _ => true,
@@ -672,6 +688,7 @@ impl App {
             Row::Loudness => Some(Row::Normalize),
             Row::CrossfadeSecs | Row::CrossfadeAlbums => Some(Row::Crossfade),
             Row::UpdateAuto => Some(Row::UpdateCheck),
+            Row::SoloistKey | Row::SoloistMore => Some(Row::Soloist),
             _ => None,
         };
         if let Some(pr) = parent {
@@ -715,9 +732,46 @@ impl App {
     fn row_view(&self, r: Row) -> View {
         let s = &self.settings;
         match r {
+            Row::Soloist => View {
+                whole: true,
+                on: crate::soloist::install::supported() && (self.soloist.has_key || s.soloist),
+                ..View::new(t("Spotify Soloist"), Some(&self.soloist_summary()), Ctl::Toggle(s.soloist))
+            },
+            Row::SoloistKey => {
+                let sub = if self.soloist.has_key {
+                    t("Guardada y cifrada en este equipo. Pega otra para cambiarla.")
+                } else {
+                    t("La tuya, de developer.spotify.com. Se guarda cifrada en este equipo.")
+                };
+                View::new(t("Clave de Soloist"), Some(sub), Ctl::Field)
+            }
+            Row::SoloistMore => {
+                use crate::soloist::Phase;
+                let mut b: Vec<(String, bool)> = Vec::new();
+                if self.soloist.has_key {
+                    b.push((t("Olvidar clave").to_string(), false));
+                    if self.soloist.version.is_some() {
+                        b.push((t("Buscar actualización").to_string(), false));
+                    }
+                    if self.soloist.phase == Phase::Failed {
+                        b.push((t("Reintentar").to_string(), true));
+                    }
+                } else {
+                    b.push((t("Conseguir mi clave").to_string(), true));
+                }
+                View::new(
+                    t("Sobre Soloist"),
+                    Some(t("Lo publica Spotify y se descarga de sus servidores. Si falla, vuelve a sonar el reproductor integrado.")),
+                    Ctl::Buttons(b),
+                )
+            }
             Row::Quality => View::new(
                 t("Calidad de audio"),
-                Some(t("Ogg Vorbis, el mismo formato que la app de escritorio de Spotify.")),
+                Some(if s.soloist {
+                    t("Con Soloist, «Sin pérdida» trae FLAC donde Spotify lo ofrece; si no, la mejor que haya.")
+                } else {
+                    t("Ogg Vorbis, el mismo formato que la app de escritorio de Spotify.")
+                }),
                 Ctl::Drop(Drop::Quality, s.quality.label().to_string()),
             ),
             Row::Normalize => View {
@@ -746,13 +800,18 @@ impl App {
             }
             Row::Gapless => View {
                 whole: true,
+                warn: s.soloist.then(|| t("Con Soloist se guarda en tu cuenta de Spotify (todos tus dispositivos).").to_string()),
                 ..View::new(t("Reproducción sin pausas"), Some(t("Sin silencios entre canciones, como en los discos en vivo.")), Ctl::Toggle(s.gapless))
             },
             Row::Crossfade => View {
                 whole: true,
                 // Con «al terminar la canción» puesto, la canción acaba entera (`set_sleep_end_of_track`).
-                warn: (s.crossfade && self.sleep_end_of_track)
-                    .then(|| t("Fundido suspendido mientras el temporizador «al terminar la canción» está puesto.").to_string()),
+                warn: if s.soloist {
+                    Some(t("Con Soloist se guarda en tu cuenta de Spotify (todos tus dispositivos).").to_string())
+                } else {
+                    (s.crossfade && self.sleep_end_of_track)
+                        .then(|| t("Fundido suspendido mientras el temporizador «al terminar la canción» está puesto.").to_string())
+                },
                 ..View::new(t("Fundido entre canciones"), Some(t("La siguiente entra mientras la anterior se apaga.")), Ctl::Toggle(s.crossfade))
             },
             Row::CrossfadeSecs => {
@@ -764,7 +823,7 @@ impl App {
                 }
             }
             Row::CrossfadeAlbums => View {
-                on: s.crossfade,
+                on: s.crossfade && !s.soloist,
                 whole: true,
                 ..View::new(t("También entre canciones de un mismo álbum"), Some(t("Spotify no lo hace, para respetar las transiciones del artista.")), Ctl::Toggle(s.crossfade_albums))
             },
@@ -1064,6 +1123,7 @@ impl App {
                 self.settings_ui.rects.insert(format!("{row:?}/slider"), zone);
                 settings_slider(ui, id.with("slider"), zone, *frac, v.on, k)
             }
+            Ctl::Field if row == Row::SoloistKey => self.soloist_key_field(ui, id, Rect::from_min_size(pos2(right - FIELD_W, cy - CTRL_H / 2.0), vec2(FIELD_W, CTRL_H)), k),
             Ctl::Field => self.device_name_field(ui, id, Rect::from_min_size(pos2(right - FIELD_W, cy - CTRL_H / 2.0), vec2(FIELD_W, CTRL_H)), k),
             Ctl::Buttons(buttons) => {
                 let mut x = right;
@@ -1106,12 +1166,51 @@ impl App {
     /// Hace lo pedido en una fila.
     fn row_event(&mut self, ctx: &egui::Context, row: Row, e: Event) {
         match (row, e) {
+            (Row::Soloist, Event::Toggle) => self.toggle_soloist(ctx),
+            (Row::SoloistKey, Event::Commit) => {
+                let key = std::mem::take(&mut self.settings_ui.soloist_key_edit).trim().to_string();
+                if !key.is_empty() {
+                    if crate::soloist::key::plausible(&key) {
+                        self.apply_setting(ctx, |s| s.soloist = true);
+                        self.backend.send(crate::backend::Cmd::Soloist(crate::soloist::SoloistCmd::Enable { key: Some(key) }));
+                        self.status(t("Clave guardada; preparando Soloist…"));
+                    } else {
+                        self.status_err(t("Esa clave no parece una clave de Soloist"));
+                    }
+                }
+            }
+            (Row::SoloistMore, Event::Button(i)) => {
+                use crate::soloist::SoloistCmd;
+                if !self.soloist.has_key {
+                    crate::webauth::open_in_browser(crate::soloist::KEY_URL);
+                } else {
+                    match i {
+                        0 => {
+                            self.apply_setting(ctx, |s| s.soloist = false);
+                            self.backend.send(crate::backend::Cmd::Soloist(SoloistCmd::ForgetKey));
+                            self.status(t("Clave de Soloist olvidada"));
+                        }
+                        1 if self.soloist.version.is_some() => {
+                            self.backend.send(crate::backend::Cmd::Soloist(SoloistCmd::Update));
+                            self.status(t("Buscando la última versión de Soloist…"));
+                        }
+                        _ => {
+                            self.apply_setting(ctx, |s| s.soloist = true);
+                            self.backend.send(crate::backend::Cmd::Soloist(SoloistCmd::Retry));
+                        }
+                    }
+                }
+            }
             (Row::Normalize, Event::Toggle) => self.apply_setting(ctx, |s| s.normalisation = !s.normalisation),
             (Row::Loudness, Event::Choose(i)) => self.apply_setting(ctx, |s| s.loudness = [Loudness::Loud, Loudness::Normal, Loudness::Quiet][i.min(2)]),
-            (Row::Gapless, Event::Toggle) => self.apply_setting(ctx, |s| s.gapless = !s.gapless),
+            (Row::Gapless, Event::Toggle) => {
+                self.apply_setting(ctx, |s| s.gapless = !s.gapless);
+                self.soloist_account();
+            }
             (Row::Crossfade, Event::Toggle) => {
                 let on = !self.settings.crossfade;
                 self.set_crossfade(on, self.settings.crossfade_secs, self.settings.crossfade_albums, true);
+                self.soloist_account();
             }
             (Row::CrossfadeSecs, Event::SliderMove(f)) => {
                 // Mientras se arrastra ya suena con el valor nuevo; se guarda al soltar.
@@ -1121,6 +1220,7 @@ impl App {
             (Row::CrossfadeSecs, Event::SliderDone(f)) => {
                 let secs = self.crossfade_secs_at(f);
                 self.set_crossfade(true, secs, self.settings.crossfade_albums, true);
+                self.soloist_account();
             }
             (Row::CrossfadeAlbums, Event::Toggle) => {
                 let albums = !self.settings.crossfade_albums;
@@ -1207,6 +1307,89 @@ impl App {
         if self.draft != self.settings {
             self.commit_settings(ctx, true);
         }
+    }
+
+    /// Resumen del motor Soloist para su fila.
+    fn soloist_summary(&self) -> String {
+        use crate::soloist::Phase;
+        let st = &self.soloist;
+        if !crate::soloist::install::supported() {
+            return t("Spotify no publica Soloist para este sistema.").to_string();
+        }
+        let life = match (&st.version, st.days_left) {
+            (Some(v), Some(d)) if d > 0 => tr!("versión {} · caduca en {} días (se renueva sola)", v, d),
+            (Some(v), _) => tr!("versión {}", v),
+            _ => String::new(),
+        };
+        match &st.phase {
+            Phase::Off if !self.settings.soloist => {
+                if st.has_key {
+                    t("Desactivado: suena el reproductor integrado.").to_string()
+                } else {
+                    t("El reproductor oficial de Spotify: sin pérdida donde Spotify lo ofrece y sus mismos ajustes. Necesita tu clave personal.").to_string()
+                }
+            }
+            Phase::Downloading { done, total } => tr!("Descargando de Spotify… {}", crate::update::download_progress(*done, *total).1),
+            Phase::Starting | Phase::Off => t("Arrancando…").to_string(),
+            Phase::Pairing => t("Vinculando con tu cuenta (sin la app de Spotify)…").to_string(),
+            Phase::Ready if life.is_empty() => t("Activo").to_string(),
+            Phase::Ready => tr!("Activo · {}", life),
+            Phase::Restarting { attempt } => tr!("Se detuvo; volviendo a arrancarlo ({} de 3)…", attempt),
+            Phase::Failed => tr!("No funciona: {}. Suena el reproductor integrado.", st.message.as_deref().unwrap_or("?")),
+        }
+    }
+
+    /// Activa o apaga Soloist desde su interruptor.
+    fn toggle_soloist(&mut self, ctx: &egui::Context) {
+        use crate::soloist::SoloistCmd;
+        if self.settings.soloist {
+            self.apply_setting(ctx, |s| {
+                s.soloist = false;
+                // Sin pérdida no existe en el integrado: sería «Muy alta» con otro nombre.
+                if s.quality == Quality::Hifi {
+                    s.quality = Quality::High;
+                }
+            });
+            self.backend.send(crate::backend::Cmd::Soloist(SoloistCmd::Disable));
+            self.status(t("Vuelve a sonar el reproductor integrado"));
+        } else if self.soloist.has_key {
+            self.apply_setting(ctx, |s| s.soloist = true);
+            self.backend.send(crate::backend::Cmd::Soloist(SoloistCmd::Enable { key: None }));
+        } else {
+            self.status(t("Pega primero tu clave de Soloist"));
+        }
+    }
+
+    /// Con Soloist, el fundido y gapless son de la cuenta de Spotify: se escriben al cambiarlos.
+    fn soloist_account(&mut self) {
+        if self.settings.soloist {
+            let s = &self.settings;
+            let crossfade_ms = if s.crossfade { s.crossfade_secs as u32 * 1000 } else { 0 };
+            self.backend.send(crate::backend::Cmd::Soloist(crate::soloist::SoloistCmd::Account { gapless: s.gapless, crossfade_ms }));
+        }
+    }
+
+    /// Campo de la clave de Soloist: no enseña lo escrito; se guarda al pulsar Intro o al salir.
+    fn soloist_key_field(&mut self, ui: &mut egui::Ui, id: egui::Id, rect: Rect, k: &Ink) -> Option<Event> {
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, CornerRadius::same(6), k.field);
+        let hint = if self.soloist.has_key { "••••••••••••" } else { t("Pega tu clave") };
+        let mut c = child_in(ui, rect.shrink2(vec2(13.0, 0.0)), Layout::left_to_right(Align::Center));
+        let r = c.add(
+            egui::TextEdit::singleline(&mut self.settings_ui.soloist_key_edit)
+                .id(id.with("soloist_key"))
+                .password(true)
+                .hint_text(hint)
+                .frame(egui::Frame::NONE)
+                .font(theme::regular(14.5))
+                .text_color(k.control_text)
+                .char_limit(200)
+                .desired_width(rect.width() - 26.0),
+        );
+        let edge = if r.has_focus() { GREEN.gamma_multiply(0.8) } else { k.field_edge };
+        painter.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        self.settings_ui.rects.insert("SoloistKey/field".into(), rect);
+        (r.lost_focus() && !self.settings_ui.soloist_key_edit.trim().is_empty()).then_some(Event::Commit)
     }
 
     // ------------------------------------------------------------ controles
@@ -1660,8 +1843,14 @@ impl App {
                     .iter()
                     .map(|q| (q.label().to_string(), *q == self.settings.quality, true, None))
                     .collect();
-                // Sin pérdida no se puede: los FLAC de Spotify van tras su DRM.
-                v.push((t("Sin pérdida (FLAC)").to_string(), false, false, Some(t("Solo en las apps de Spotify"))));
+                // Sin pérdida solo con Soloist (el reproductor oficial): los FLAC van tras su DRM.
+                let soloist = self.settings.soloist;
+                v.push((
+                    Quality::Hifi.label().to_string(),
+                    self.settings.quality == Quality::Hifi,
+                    soloist,
+                    Some(if soloist { t("Donde Spotify lo ofrece") } else { t("Necesita Spotify Soloist (arriba)") }),
+                ));
                 v
             }
             Drop::Language => {
@@ -1737,7 +1926,7 @@ impl App {
         if let Some(i) = chosen {
             match which {
                 Drop::Quality => {
-                    let q = [Quality::Low, Quality::Normal, Quality::High][i.min(2)];
+                    let q = [Quality::Low, Quality::Normal, Quality::High, Quality::Hifi][i.min(3)];
                     self.apply_setting(ctx, |s| s.quality = q);
                 }
                 Drop::Language => {

@@ -926,3 +926,57 @@ redirección sin dirección: {},redirect without address: {}
 no se pudo escuchar en {}: {},couldn't listen on {}: {}
 Spotify no aceptó la autorización ({}),Spotify didn't accept the authorization ({})
 no se pudo renovar el token de la Web API: {},couldn't refresh the Web API token: {}
+Sin pérdida · FLAC,Lossless · FLAC
+"Suena Spotify Soloist, el reproductor oficial de Spotify","Now playing through Spotify Soloist, Spotify's official player"
+Soloist se detuvo; volviendo a arrancarlo…,Soloist stopped; restarting it…
+Soloist no funciona ({}). Suena el reproductor integrado; puedes reintentarlo en Ajustes.,Soloist isn't working ({}). The built-in player is playing; you can try again in Settings.
+Reproductor,Player
+Spotify Soloist,Spotify Soloist
+Guardada y cifrada en este equipo. Pega otra para cambiarla.,Saved and encrypted on this computer. Paste another one to change it.
+"La tuya, de developer.spotify.com. Se guarda cifrada en este equipo.","Your own, from developer.spotify.com. It's stored encrypted on this computer."
+Clave de Soloist,Soloist key
+Olvidar clave,Forget key
+Buscar actualización,Check for update
+Conseguir mi clave,Get my key
+Sobre Soloist,About Soloist
+"Lo publica Spotify y se descarga de sus servidores. Si falla, vuelve a sonar el reproductor integrado.","Published by Spotify and downloaded from its servers. If it fails, the built-in player takes over."
+"Con Soloist, «Sin pérdida» trae FLAC donde Spotify lo ofrece; si no, la mejor que haya.","With Soloist, “Lossless” gets FLAC where Spotify offers it; otherwise, the best available."
+Con Soloist se guarda en tu cuenta de Spotify (todos tus dispositivos).,With Soloist this is saved to your Spotify account (all your devices).
+Clave guardada; preparando Soloist…,Key saved; getting Soloist ready…
+Esa clave no parece una clave de Soloist,That doesn't look like a Soloist key
+Clave de Soloist olvidada,Soloist key forgotten
+Buscando la última versión de Soloist…,Looking for the latest version of Soloist…
+Spotify no publica Soloist para este sistema.,Spotify doesn't publish Soloist for this system.
+versión {} · caduca en {} días (se renueva sola),version {} · expires in {} days (renews itself)
+versión {},version {}
+Desactivado: suena el reproductor integrado.,Off: the built-in player is playing.
+El reproductor oficial de Spotify: sin pérdida donde Spotify lo ofrece y sus mismos ajustes. Necesita tu clave personal.,"Spotify's official player: lossless where Spotify offers it, with Spotify's own settings. Needs your personal key."
+Descargando de Spotify… {},Downloading from Spotify… {}
+Arrancando…,Starting…
+Vinculando con tu cuenta (sin la app de Spotify)…,Linking to your account (no Spotify app needed)…
+Activo,On
+Activo · {},On · {}
+Se detuvo; volviendo a arrancarlo ({} de 3)…,Stopped; restarting it ({} of 3)…
+No funciona: {}. Suena el reproductor integrado.,Not working: {}. The built-in player is playing.
+Vuelve a sonar el reproductor integrado,Back to the built-in player
+Pega primero tu clave de Soloist,Paste your Soloist key first
+Pega tu clave,Paste your key
+Donde Spotify lo ofrece,Where Spotify offers it
+Necesita Spotify Soloist (arriba),Needs Spotify Soloist (above)
+Spotify no publica Soloist para este sistema,Spotify doesn't publish Soloist for this system
+Sin conexión con Spotify ({}),Can't reach Spotify ({})
+Spotify respondió HTTP {},Spotify answered HTTP {}
+Descarga cancelada,Download cancelled
+La descarga es mayor de lo esperado y se descartó,The download was larger than expected and was discarded
+La descarga no trae el programa de Soloist,The download doesn't contain the Soloist program
+No se pudo ejecutar tar: {},Couldn't run tar: {}
+La descarga trae rutas no válidas,The download contains invalid paths
+No se pudo descomprimir Soloist,Couldn't unpack Soloist
+No se pudo guardar la clave: {},Couldn't save the key: {}
+Falta tu clave de Soloist,Your Soloist key is missing
+No se pudo descargar Soloist: {},Couldn't download Soloist: {}
+Spotify no acepta tu clave de Soloist. Revísala en developer.spotify.com.,Spotify doesn't accept your Soloist key. Check it at developer.spotify.com.
+No se pudo leer tu clave de Soloist,Couldn't read your Soloist key
+Spotify no acepta tu clave de Soloist,Spotify doesn't accept your Soloist key
+Soloist no inició sesión,Soloist didn't sign in
+Soloist no está listo,Soloist isn't ready

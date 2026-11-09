@@ -510,6 +510,17 @@ impl SpClient {
             .await
     }
 
+    /// Petición en JSON a un servicio que no acepta los parámetros de métricas en la URL (los
+    /// ajustes de reproducción, `playback-settings`): con `Content-Type` y `Accept` JSON y sin
+    /// `product`/`salt`. La usa Nanofy para el motor Soloist.
+    pub async fn request_json_plain(&self, method: &Method, endpoint: &str, body: &str) -> SpClientResult {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        self.request_with_options(method, endpoint, Some(headers), Some(body.as_bytes()), &NO_METRICS_AND_SALT)
+            .await
+    }
+
     pub async fn request_as_json(
         &self,
         method: &Method,

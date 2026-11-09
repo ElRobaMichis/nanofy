@@ -219,6 +219,13 @@ pub enum Cmd {
     /// (primer trozo y decodificador) en su hueco aparte (`Player::warm`). Como `Warm`, sin aviso
     /// si no se puede.
     WarmHead(String),
+    /// Órdenes sobre el motor Soloist (activarlo, clave, actualizar…).
+    Soloist(crate::soloist::SoloistCmd),
+    /// Cambios en la cola que solo Soloist sabe hacer (quitar cualquier canción, vaciarla…).
+    QueueEdit(crate::soloist::QueueEdit),
+    /// Interna: el motor Soloist pide que el dispositivo integrado cambie de modo (de mando
+    /// oculto o normal), lo que exige reconectarlo.
+    EngineMode,
     Shutdown,
 }
 
@@ -310,6 +317,10 @@ pub enum Event {
     Crossfade { from: String, to: String, ms: u32 },
     /// El locutor del DJ empieza a hablar antes (o después) de la canción, o termina (`None`).
     Narration(Option<Narration>),
+    /// Estado del motor Soloist. Listo, su id es «este equipo» para la interfaz.
+    Soloist(crate::soloist::Status),
+    /// Cola de Soloist (pista actual y siguientes, por uri; `queued`, las añadidas a mano).
+    EngineQueue { current: String, next: Vec<String>, queued: Vec<String> },
 }
 
 /// Por qué se suelta la conexión para reconectar (`Event::Reconnecting`): para el registro y
@@ -326,6 +337,8 @@ pub enum ReconnectReason {
     Stalled,
     /// La carga no avanza y Spirc no contesta a un ping (`Cmd::RetryLoad`).
     Unresponsive,
+    /// Se cambia entre Soloist y el reproductor integrado (`Cmd::EngineMode`).
+    EngineSwitch,
 }
 
 impl ReconnectReason {
@@ -336,6 +349,7 @@ impl ReconnectReason {
             ReconnectReason::Slept => "equipo dormido",
             ReconnectReason::Stalled => "carga estancada",
             ReconnectReason::Unresponsive => "Spotify no responde",
+            ReconnectReason::EngineSwitch => "cambio de reproductor",
         }
     }
 }
@@ -653,7 +667,9 @@ impl Backend {
         let (tx, rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::default());
         let handle = rt.handle().clone();
-        rt.spawn(run(rx, tx.clone(), ui, shared.clone(), paths, settings));
+        let engine = crate::soloist::Engine::new(&paths, &settings, ui.clone());
+        engine.spawn(&handle, tx.clone());
+        rt.spawn(run(rx, tx.clone(), ui, shared.clone(), paths, settings, engine));
         Self {
             tx,
             handle,
@@ -675,6 +691,8 @@ struct Active {
     generation: u64,
     /// Cierre de la app: no esperar a Spotify más que unas decenas de ms.
     fast_stop: bool,
+    /// Arrancó de mando oculto (suena Soloist).
+    controller_only: bool,
 }
 
 impl Active {
@@ -849,8 +867,11 @@ async fn run(
     shared: Arc<Shared>,
     paths: Paths,
     mut settings: Settings,
+    engine: crate::soloist::Engine,
 ) {
     let mut active: Option<Active> = None;
+    // Conexión cuya sesión tiene el motor Soloist (la usa para vincularse y sus órdenes).
+    let mut engine_session: Option<u64> = None;
     // Último volumen pedido por la interfaz: Spirc ignora SetVolume mientras no es el
     // dispositivo activo, así que se reaplica justo después de activar (solo si cambió).
     let mut volume = VolumeSync::default();
@@ -875,7 +896,7 @@ async fn run(
     // Inicio de sesión automático con las credenciales guardadas.
     if let Some(creds) = cached_credentials(&paths) {
         generation += 1;
-        match start(&paths, &settings, crossfade, creds, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), false).await {
+        match start(&paths, &settings, crossfade, creds, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), false, engine.hides_builtin()).await {
             Ok(a) => {
                 link.reset();
                 active = Some(a);
@@ -895,6 +916,11 @@ async fn run(
     health.reset();
 
     loop {
+        let g = active.as_ref().map(|a| a.generation);
+        if g != engine_session {
+            engine_session = g;
+            engine.set_session(active.as_ref().map(|a| a.session.clone()));
+        }
         enum Next {
             Cmd(Cmd),
             Dead(u64),
@@ -1055,7 +1081,7 @@ async fn run(
                 }
                 let Some(creds) = cached_credentials(&paths) else { continue };
                 generation += 1;
-                match start(&paths, &settings, crossfade, creds, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), false).await {
+                match start(&paths, &settings, crossfade, creds, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), false, engine.hides_builtin()).await {
                     Ok(a) => {
                         retry_delay = Duration::from_secs(2);
                         ui.send(Msg::Backend(Event::Reconnected));
@@ -1084,6 +1110,15 @@ async fn run(
             }
         };
         match cmd {
+            Cmd::Stalled { .. } if engine.routes() => {
+                // Suena Soloist: el integrado (de mando) no tiene nada que reconectar por esto.
+                log::info!("[soloist] la interfaz ve la carga estancada; se espera a Soloist");
+            }
+            Cmd::RetryLoad { load, .. } if engine.routes() => {
+                if let (Some(cmd), Some(a)) = (load, active.as_ref()) {
+                    engine.submit(*cmd, a.session.clone());
+                }
+            }
             Cmd::Stalled { generation: asked } => {
                 // Pedida para una conexión anterior (llegó mientras se reconectaba, o justo
                 // después): la de ahora es nueva y no se tira.
@@ -1163,7 +1198,7 @@ async fn run(
                 match creds {
                     Ok(c) => match {
                         generation += 1;
-                        start(&paths, &settings, crossfade, c, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), fresh).await
+                        start(&paths, &settings, crossfade, c, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), fresh, engine.hides_builtin()).await
                     } {
                         Ok(a) => {
                             link.reset();
@@ -1190,6 +1225,8 @@ async fn run(
                     a.stop(false).await;
                 }
                 *shared.session.lock().unwrap() = None;
+                engine.forget_account();
+                settings.soloist = false;
                 let _ = std::fs::remove_file(paths.credentials_dir().join("credentials.json"));
                 forget_cached_tokens(&paths);
                 // Las claves de audio concedidas a esta cuenta (solo en memoria) se olvidan con ella,
@@ -1203,13 +1240,14 @@ async fn run(
             }
             Cmd::Restart(new_settings) => {
                 settings = new_settings;
+                engine.set_settings(&settings);
                 link.reset();
                 if let Some(a) = active.take() {
                     a.stop(true).await;
                 }
                 if let Some(creds) = cached_credentials(&paths) {
                     generation += 1;
-                    match start(&paths, &settings, crossfade, creds, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), false).await {
+                    match start(&paths, &settings, crossfade, creds, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), false, engine.hides_builtin()).await {
                         Ok(a) => {
                             ui.status(t("Ajustes de reproducción aplicados"));
                             link.reset();
@@ -1232,6 +1270,10 @@ async fn run(
             Cmd::AudioTuning(new_settings) => {
                 // La copia de aquí es la que usan las reconexiones y `Restart`.
                 settings = new_settings;
+                {
+                    let (e, s) = (engine.clone(), settings.clone());
+                    tokio::spawn(async move { e.apply_settings(&s).await });
+                }
                 if let Some(a) = active.as_ref() {
                     log::info!(
                         "ajustes de audio en vivo: calidad {:?}, gapless {}, normalización {} ({:?})",
@@ -1245,6 +1287,7 @@ async fn run(
             }
             Cmd::AudioCacheLimit(mb) => {
                 settings.audio_cache_mb = mb;
+                engine.set_settings(&settings);
                 if let Some(cache) = active.as_ref().and_then(|a| a.session.cache().cloned()) {
                     match cache.set_size_limit(mb.max(1) * 1024 * 1024) {
                         Ok(()) => log::info!("caché de audio: límite de {mb} MB"),
@@ -1259,6 +1302,7 @@ async fn run(
                     a.player.set_crossfade(ms, albums);
                 }
             }
+            Cmd::Warm(_) | Cmd::WarmHead(_) | Cmd::Preload(_) if engine.routes() => {}
             Cmd::Warm(uri) => {
                 // Sin aviso si no se puede: es por adelantado, nadie la ha pedido aún.
                 let Some(a) = active.as_ref() else { continue };
@@ -1292,7 +1336,62 @@ async fn run(
                     a.player.warm(uri, false);
                 }
             }
+            Cmd::Soloist(c) => {
+                match &c {
+                    crate::soloist::SoloistCmd::Enable { .. } => settings.soloist = true,
+                    crate::soloist::SoloistCmd::Disable | crate::soloist::SoloistCmd::ForgetKey => settings.soloist = false,
+                    _ => {}
+                }
+                let e = engine.clone();
+                tokio::spawn(async move { e.command(c).await });
+            }
+            Cmd::QueueEdit(edit) => {
+                if let (true, Some(a)) = (engine.routes(), active.as_ref()) {
+                    engine.submit_edit(edit, a.session.clone());
+                }
+            }
+            Cmd::EngineMode => {
+                let hide = engine.hides_builtin();
+                // Sin conexión, la próxima ya arranca en el modo que toca.
+                let Some(a) = active.as_ref() else { continue };
+                if a.controller_only == hide {
+                    continue;
+                }
+                if hide {
+                    // Lo que sonara en el integrado pasa a Soloist antes de ocultarlo.
+                    if let Some(dev) = engine.status().device_id {
+                        match crate::soloist::web::transfer_to(&a.session, &dev).await {
+                            Ok(()) => log::info!("[soloist] la reproducción pasa a Soloist"),
+                            Err(e) => log::info!("[soloist] nada que pasar a Soloist ({e})"),
+                        }
+                    }
+                } else {
+                    log::warn!("[soloist] vuelve a sonar el reproductor integrado");
+                    // La interfaz apunta lo que sonaba (y dónde) para retomarlo en el integrado.
+                    ui.send(Msg::Backend(Event::Reconnecting { reason: ReconnectReason::EngineSwitch }));
+                }
+                link.reset();
+                if let Some(a) = active.take() {
+                    a.stop(true).await;
+                }
+                if let Some(creds) = cached_credentials(&paths) {
+                    generation += 1;
+                    match start(&paths, &settings, crossfade, creds, &ui, &shared, generation, dead_tx.clone(), link_tx.clone(), false, engine.hides_builtin()).await {
+                        Ok(a) => {
+                            link.reset();
+                            active = Some(a);
+                            // De vuelta al integrado: la interfaz retoma lo que sonaba en su punto.
+                            if !hide {
+                                ui.send(Msg::Backend(Event::Reconnected));
+                            }
+                        }
+                        Err(e) => report_start_error(&ui, t("No se pudo reiniciar la reproducción"), e),
+                    }
+                }
+            }
             Cmd::Shutdown => {
+                // La ventana ya está oculta: la despedida de Soloist no se nota.
+                engine.farewell(Duration::from_millis(600)).await;
                 link.reset();
                 if let Some(mut a) = active.take() {
                     a.fast_stop = true;
@@ -1325,6 +1424,14 @@ async fn run(
                     // Sin Premium Spotify no da el audio: en vez de cargar para fallar, se explica.
                     log::info!("[cmd] ignorada (cuenta sin Premium): {other:?}");
                     ui.send(Msg::Backend(Event::NotPremium));
+                    continue;
+                }
+                if let Cmd::Volume(v) = other {
+                    engine.set_volume(v);
+                }
+                if engine.routes() {
+                    // Suena Soloist: el integrado es solo mando.
+                    engine.submit(other, a.session.clone());
                     continue;
                 }
                 let result = match other {
@@ -1604,6 +1711,8 @@ async fn start(
     dead_tx: mpsc::UnboundedSender<u64>,
     link_tx: mpsc::UnboundedSender<(u64, LinkMsg)>,
     fresh: bool,
+    // Con Soloist sonando, el dispositivo integrado queda de mando oculto (ver `ConnectConfig`).
+    controller_only: bool,
 ) -> Result<Active, StartError> {
     ui.status(CONNECTING);
 
@@ -1717,8 +1826,12 @@ async fn start(
         name: settings.device_name.clone(),
         device_type: DeviceType::Computer,
         initial_volume,
+        controller_only,
         ..ConnectConfig::default()
     };
+    if controller_only {
+        log::info!("dispositivo integrado de mando oculto: suena Soloist");
+    }
 
     // Escucha propia del clúster: Spirc recibe lo mismo, pero no lo expone. El primer estado
     // llega justo tras registrar el dispositivo y trae la sesión de la cuenta (contexto, pista,
@@ -1854,6 +1967,7 @@ async fn start(
         player,
         generation,
         fast_stop: false,
+        controller_only,
     })
 }
 

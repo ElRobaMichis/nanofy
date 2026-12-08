@@ -58,7 +58,10 @@ sysinfo = "0.37"
 
 [profile.release]
 opt-level = 3
-lto = "fat"
+# LTO «thin» y no «fat»: el último paso (nanofy y la optimización entre crates) va en paralelo y
+# tarda ~35 % menos (205 → 134 s en 16 núcleos; en los runners de GitHub, varios minutos menos por
+# plataforma) a cambio de ~7 % más de ejecutable (21,9 → 23,5 MB en Windows).
+lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
@@ -75,8 +78,8 @@ opt-level = 3
 # Las dependencias van optimizadas y no se depuran paso a paso: sin información de depuración.
 debug = false
 
-# Para probar el rendimiento real sin esperar al LTO completo de release (~minutos): mismo código
-# optimizado, LTO ligero y unidades de código en paralelo. `cargo build --profile fast-release`.
+# Para probar el rendimiento real sin esperar a la compilación de release (~minutos): mismo código
+# optimizado, unidades de código en paralelo e incremental. `cargo build --profile fast-release`.
 [profile.fast-release]
 inherits = "release"
 lto = "thin"

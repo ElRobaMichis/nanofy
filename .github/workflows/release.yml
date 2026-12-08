@@ -18,12 +18,29 @@ name: release
 on:
   push:
     tags: ["v*"]
+    # Cada push a main compila también (sin publicar nada) para dejar en la caché las
+    # dependencias ya compiladas de cada plataforma: una etiqueta no puede guardar caché que lea
+    # la siguiente, pero sí leer la de main. Así, al publicar, solo se compila nanofy.
+    branches: ["main"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/pull_request_template.md"
+      - ".github/CODEOWNERS"
+      - ".github/dependabot.yml"
   workflow_dispatch:
     inputs:
       tag:
         description: "Etiqueta de la release donde publicar (p. ej. v1.0.0). Vacío = solo compilar."
         required: false
         default: ""
+
+# En main, un push nuevo cancela la compilación anterior (solo era para la caché); las de una
+# etiqueta nunca se cancelan.
+concurrency:
+  group: release-${{ github.event_name }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 # Las compilaciones solo leen el código; únicamente `publish` puede escribir en las releases.
 permissions:
@@ -85,6 +102,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      # Dependencias compiladas (también las de vendor/) de cada plataforma; solo main la guarda.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          cache-workspace-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Compilar
         run: cargo build --release --target ${{ matrix.target }}

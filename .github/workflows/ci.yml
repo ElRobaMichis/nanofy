@@ -38,6 +38,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Las pruebas no necesitan información de depuración: sin ella se enlaza antes. (Sin optimizar
+  # compila algo antes, pero las pruebas pasan de 2,5 s a ~30 s: sale peor.)
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   test:
@@ -51,6 +54,8 @@ jobs:
         with:
           # Solo main guarda la caché: los pull requests la leen sin llenar el cupo del repositorio.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # También los crates parcheados de vendor/ (librespot), que no cambian casi nunca.
+          cache-workspace-crates: true
       # Solo las pruebas del binario nanofy (incluyen los módulos parcheados de vendor/ por
       # #[path]). Las de los crates de vendor/ quedan fuera: librespot-core/tests se conecta a
       # Spotify y depende de la red.
@@ -71,14 +76,18 @@ jobs:
             name: macOS
     steps:
       - uses: actions/checkout@v7
+      # Los paquetes, de la caché: el espejo de Ubuntu del runner a veces baja a ~35 kB/s y
+      # `apt-get update` + instalar llegaba a 3 min y pico, más que todo lo demás junto.
       - name: Dependencias de Linux
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libssl-dev libxkbcommon-dev libdbus-1-dev
+        uses: awalsh128/cache-apt-pkgs-action@v1
+        with:
+          packages: pkg-config libasound2-dev libssl-dev libxkbcommon-dev libdbus-1-dev
+          version: "1"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: true
       - name: Comprobar que compila
         run: cargo check --locked --bin nanofy

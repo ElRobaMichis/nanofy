@@ -375,12 +375,18 @@ pub struct Play<'a> {
 
 pub fn play_cmd(p: &Play) -> Value {
     let uri = p.context.unwrap_or_default();
-    let mut context = json!({"uri": uri, "url": if uri.is_empty() { String::new() } else { format!("context://{uri}") }});
+    // Con pistas propias, sin `url`: con ella el reproductor carga el contexto de esa dirección y
+    // no nuestras pistas. Así, «Tus más escuchadas» de un artista (pistas propias con la uri del
+    // artista) sonaban como sus populares: la segunda tuya era la segunda popular.
+    let url = if uri.is_empty() || p.tracks.is_some() { String::new() } else { format!("context://{uri}") };
+    let mut context = json!({"uri": uri, "url": url});
     if let Some(tracks) = p.tracks {
         context["pages"] = json!([{"tracks": tracks.iter().map(|u| json!({"uri": u})).collect::<Vec<_>>()}]);
     }
     let mut skip = serde_json::Map::new();
-    if let Some(u) = p.track_uri {
+    // Con pistas propias, también por su uri: aunque el contexto cambiara, suena la pulsada.
+    let picked = p.track_uri.or_else(|| p.tracks.zip(p.index).and_then(|(t, i)| t.get(i as usize)).map(String::as_str));
+    if let Some(u) = picked {
         skip.insert("track_uri".into(), json!(u));
     }
     if let Some(i) = p.index {
@@ -485,6 +491,13 @@ mod tests {
         assert_eq!(c["command"]["options"]["initially_paused"], true);
         assert_eq!(c["command"]["options"]["seek_to"], 5000);
         assert_eq!(c["command"]["options"]["player_options_override"]["shuffling_context"], true);
+        // Pistas propias con la uri de otro contexto («Tus más escuchadas» del artista): sin
+        // dirección que el reproductor resuelva, y la pulsada también por su uri.
+        let c = play_cmd(&Play { context: Some("spotify:artist:a"), tracks: Some(&tracks), track_uri: None, index: Some(1), shuffle: false, paused_at: None, seek_to: None });
+        assert_eq!(c["command"]["context"]["uri"], "spotify:artist:a");
+        assert_eq!(c["command"]["context"]["url"], "");
+        assert_eq!(c["command"]["options"]["skip_to"]["track_uri"], "spotify:track:2");
+        assert_eq!(c["command"]["options"]["skip_to"]["track_index"], 1);
     }
 
     #[test]

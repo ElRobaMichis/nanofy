@@ -1415,11 +1415,52 @@ pub fn round_button(ui: &mut egui::Ui, icon: Icon, size: f32, fill: Color32, fg:
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     ui.painter().circle_filled(rect.center(), size / 2.0, fill);
-    let inner = rect.shrink(size * 0.25);
-    // El triángulo de play se ve centrado un poco a la derecha.
-    let inner = if icon == Icon::Play { inner.translate(vec2(size * 0.025, 0.0)) } else { inner };
-    paint(ui.painter(), inner, fg, icon);
+    if icon == Icon::Play {
+        paint_play(ui.painter(), rect.center(), size * 0.275, fg);
+    } else {
+        paint(ui.painter(), rect.shrink(size * 0.25), fg, icon);
+    }
     resp
+}
+
+/// Triángulo de reproducir de esquinas redondeadas y `h` de alto, para el centro `c` de un botón
+/// redondo. Va como polígono (no como textura) para caer donde se pide con precisión subpíxel:
+/// centrado en vertical y, en horizontal, centrado «a ojo». Centrar su caja lo deja cargado a la
+/// izquierda (casi todo el peso está en el lado vertical) y centrar su centro de masas lo lleva
+/// demasiado a la derecha; la caja va corrida a la derecha un décimo de su ancho, a medio camino.
+pub fn paint_play(painter: &egui::Painter, c: Pos2, h: f32, color: Color32) {
+    painter.add(egui::Shape::convex_polygon(play_points(c, h), color, egui::Stroke::NONE));
+}
+
+/// Contorno de `paint_play`, en el sentido de las agujas del reloj (en pantalla).
+fn play_points(c: Pos2, h: f32) -> Vec<Pos2> {
+    // Triángulo equilátero de vértices vivos; el redondeo (radio `r`) recorta `r` en la punta y
+    // `(√3 − 1)·r` arriba y abajo, así que se dibuja algo mayor para que el visible mida `h`.
+    let r = h * 0.15;
+    let hs = h + 2.0 * (3f32.sqrt() - 1.0) * r;
+    let ws = hs * 0.866;
+    let w = ws - r; // ancho visible
+    let left = c.x - w / 2.0 + w * 0.1;
+    let v = [pos2(left, c.y - hs / 2.0), pos2(left + ws, c.y), pos2(left, c.y + hs / 2.0)];
+    let mut pts = Vec::with_capacity(3 * 9);
+    for i in 0..3 {
+        let (p, a, b) = (v[i], v[(i + 2) % 3], v[(i + 1) % 3]);
+        let (da, db) = ((a - p).normalized(), (b - p).normalized());
+        // Centro del arco: hacia dentro por la bisectriz, a r / sen(ángulo/2) del vértice.
+        let half = da.dot(db).clamp(-1.0, 1.0).acos() / 2.0;
+        let o = p + (da + db).normalized() * (r / half.sin());
+        // El arco va de la normal (hacia fuera) del lado que llega a la del lado que sale.
+        let (n0, n1) = (-da.rot90(), db.rot90());
+        let (a0, mut a1) = (n0.angle(), n1.angle());
+        while a1 < a0 {
+            a1 += 2.0 * PI;
+        }
+        for k in 0..=8 {
+            let t = a0 + (a1 - a0) * k as f32 / 8.0;
+            pts.push(o + r * Vec2::angled(t));
+        }
+    }
+    pts
 }
 
 #[allow(dead_code)]
@@ -1432,6 +1473,26 @@ pub fn show(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_centrado_a_ojo() {
+        let c = pos2(100.0, 50.0);
+        let pts = play_points(c, 11.0);
+        let b = Rect::from_points(&pts);
+        // Mide lo pedido de alto, centrado en vertical, y la caja un décimo a la derecha.
+        assert!((b.height() - 11.0).abs() < 0.05, "{b:?}");
+        assert!((b.center().y - c.y).abs() < 0.01, "{b:?}");
+        assert!((b.center().x - c.x - b.width() * 0.1).abs() < 0.05, "{b:?}");
+        // Convexo y en un solo sentido (lo que pide `convex_polygon`).
+        let n = pts.len();
+        let crosses: Vec<f32> = (0..n)
+            .map(|i| {
+                let (a, b, d) = (pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
+                (b - a).x * (d - b).y - (b - a).y * (d - b).x
+            })
+            .collect();
+        assert!(crosses.iter().all(|&k| k >= -1e-3) || crosses.iter().all(|&k| k <= 1e-3), "{crosses:?}");
+    }
 
     const ALL: &[Icon] = &[
         Icon::Home, Icon::Search, Icon::Heart, Icon::HeartFilled, Icon::Pin, Icon::PinFilled, Icon::Playlist,

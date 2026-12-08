@@ -772,7 +772,7 @@ impl App {
                 }
             }
             PlayState::Loading => icons::paint(painter, Rect::from_center_size(c, vec2(18.0, 18.0)), st.icon, Icon::Hourglass),
-            _ => icons::paint(painter, Rect::from_center_size(pos2(c.x + 1.0, c.y), vec2(20.0, 20.0)), Color32::BLACK, Icon::Play),
+            _ => icons::paint_play(painter, c, 11.0, Color32::BLACK),
         }
         if resp.clicked() {
             self.play_pause();

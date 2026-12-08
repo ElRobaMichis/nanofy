@@ -1091,6 +1091,9 @@ pub struct App {
     genius_failed: HashSet<String>,
     genius_spans: Option<(String, usize, Vec<crate::genius::NoteSpan>)>,
     track_note_pick: Option<(String, usize)>,
+    /// Pronunciación y traducción de la letra por canción (botón de traducir) y su menú abierto.
+    lyrics_extra: HashMap<String, Arc<crate::lyrics_extra::LyricsExtra>>,
+    track_tr_menu: bool,
     /// Letra pedida para una canción que no suena (y cuándo), para no pedirla en cada fotograma.
     track_lyrics_asked: Option<(String, Instant)>,
     /// Canciones cuya letra ya se pidió por adelantado.
@@ -1571,6 +1574,8 @@ impl App {
             genius: HashMap::new(),
             genius_failed: HashSet::new(),
             genius_spans: None,
+            lyrics_extra: HashMap::new(),
+            track_tr_menu: false,
             track_note_pick: None,
             track_lyrics_asked: None,
             lyrics_prefetched: HashSet::new(),
@@ -4495,6 +4500,39 @@ impl App {
     /// Dónde se guarda la letra de una canción. En «lyrics2» desde 1.37.1: en «lyrics» podía haber
     /// letras de BiniLyrics de otra canción del mismo artista (ver `pick_lrcred`), que se
     /// habrían seguido mostrando 30 días; esa carpeta se borra al guardar la primera.
+    fn lyrics_extra_file(&self, id: &str, tl: &str) -> PathBuf {
+        self.paths.cache_dir.join("lyrics_extra").join(format!("{id}.{tl}.json"))
+    }
+
+    /// Pronunciación y traducción guardadas (de hasta hace 90 días).
+    pub(super) fn lyrics_extra_from_disk(&self, id: &str, tl: &str) -> Option<crate::lyrics_extra::LyricsExtra> {
+        let path = self.lyrics_extra_file(id, tl);
+        let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+        if age > Duration::from_secs(90 * 24 * 3600) {
+            return None;
+        }
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    }
+
+    /// Las guarda en segundo plano. Si la traducción falló (sin conexión, cupo agotado), sin
+    /// ella: otro día se vuelve a intentar.
+    fn lyrics_extra_to_disk(&self, id: &str, x: &crate::lyrics_extra::LyricsExtra) {
+        let path = self.lyrics_extra_file(id, &x.tl);
+        let mut x = x.clone();
+        if x.trans_done && !x.trans_note.is_empty() && x.trans_note != crate::lyrics_extra::SAME {
+            x.trans_done = false;
+            x.trans.iter_mut().for_each(String::clear);
+            x.trans_note.clear();
+        }
+        let Ok(json) = serde_json::to_string(&x) else { return };
+        std::thread::spawn(move || {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, json);
+        });
+    }
+
     fn lyrics_file(&self, id: &str) -> PathBuf {
         self.paths.cache_dir.join("lyrics2").join(format!("{id}.json"))
     }
@@ -5305,6 +5343,10 @@ impl App {
             Resp::Genius { id, song } => {
                 self.genius_failed.remove(&id);
                 self.genius.insert(id, song);
+            }
+            Resp::LyricsExtra { id, extra } => {
+                self.lyrics_extra_to_disk(&id, &extra);
+                self.lyrics_extra.insert(id, Arc::new(extra));
             }
             Resp::Genres { key, genres } => {
                 // También en las páginas de canción de ese álbum (o de ese artista, sin los del álbum).
@@ -8920,6 +8962,8 @@ impl App {
         self.draft.library_kind = self.settings.library_kind;
         self.draft.lyrics_sync = self.settings.lyrics_sync;
         self.draft.lyrics_size = self.settings.lyrics_size;
+        self.draft.lyrics_pron = self.settings.lyrics_pron;
+        self.draft.lyrics_trans = self.settings.lyrics_trans;
         self.settings = self.draft.clone();
         self.settings.save(&self.paths);
         self.apply_theme(ctx);

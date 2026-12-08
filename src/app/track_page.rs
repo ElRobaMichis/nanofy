@@ -2,8 +2,9 @@
 //! 5.webp (cliente = (ref + (10,25, 4)) / 0,94): fondo con la portada desenfocada, portada de
 //! 500, título, datos (artista • álbum • año • duración • escuchas), botones, géneros y los
 //! artistas con sus papeles; debajo, las pestañas Letra / Créditos / Más como esta. A la izquierda
-//! de la letra, sincronizar (el mismo ajuste que el panel de la letra), traducir, comentarios y
-//! tamaño del texto (estos tres, aún sin función).
+//! de la letra, sincronizar (el mismo ajuste que el panel de la letra), traducir (pronunciación y
+//! traducción debajo de cada verso, ver `crate::lyrics_extra`), explicaciones de Genius y tamaño
+//! del texto.
 //!
 //! Al bajar hasta la letra, las pestañas y la columna de iconos se quedan fijas arriba y, con la
 //! sincronización, la página sigue a la canción; arriba, en la ficha, no se mueve sola.
@@ -159,6 +160,123 @@ fn lyric_size(f: f32) -> LyricSize {
     let pitch = LINE_PITCH + k * (SMALL_PITCH - LINE_PITCH);
     let s = font / LINE_FONT;
     LyricSize { font, pitch, first: LINE_FIRST + k * (SMALL_FIRST - LINE_FIRST), blank: LINE_BLANK * pitch / LINE_PITCH, up: HL_UP * s, down: HL_DOWN * s }
+}
+
+/// Pronunciación y traducción (a la letra de 30; se escalan con ella), en seminegrita como en
+/// Apple Music: la pronunciación (17) con su línea base 26 bajo la del verso, palabra a palabra
+/// (cada una debajo de la suya, con 10 de hueco como poco: si no cabe, el verso se separa) y cada
+/// fila del verso 22 más alta; la traducción (19) 32 bajo el verso o 27 bajo la pronunciación.
+const PRON_FONT: f32 = 17.0;
+const PRON_DY: f32 = 26.0;
+const PRON_ROW: f32 = 22.0;
+const PRON_GAP: f32 = 10.0;
+const TRANS_FONT: f32 = 19.0;
+const TRANS_DY: f32 = 32.0;
+const TRANS_AFTER_PRON: f32 = 27.0;
+/// Menú del botón de traducir: dos filas (título y explicación) con su interruptor.
+const TR_MENU_W: f32 = 300.0;
+const TR_ROW_H: f32 = 58.0;
+const TR_PAD: f32 = 8.0;
+
+/// Una palabra con su pronunciación (ver `crate::lyrics_extra::LyricsExtra::units`).
+type Unit = (usize, String);
+
+/// Lo que va con un verso además de su texto: posiciones desde la esquina del texto maquetado.
+#[derive(Default)]
+struct LineSub {
+    /// Pronunciación palabra a palabra: su texto, dónde va y qué caracteres del verso abarca.
+    words: Vec<(std::sync::Arc<egui::Galley>, egui::Vec2, f32, f32)>,
+    /// Debajo, en bloque: la pronunciación entera (si no va palabra a palabra) y la traducción
+    /// (`true`).
+    blocks: Vec<(std::sync::Arc<egui::Galley>, egui::Vec2, bool)>,
+    /// Cuánto baja lo de debajo desde la línea base de la última fila del verso.
+    below: f32,
+}
+
+/// Maqueta un verso con su pronunciación (`pron`: el texto y, si la hay, palabra a palabra) y su
+/// traducción. Palabra a palabra, cada palabra del verso es una sección con el hueco que necesite
+/// la pronunciación de la anterior y las filas se parten a mano entre palabras (con un salto de
+/// línea, que no es un glifo: los caracteres cantados siguen contando igual).
+fn layout_line(painter: &egui::Painter, words: &str, font: &egui::FontId, wrap: f32, s: f32, pron: Option<(&str, Option<&[Unit]>)>, trans: Option<&str>) -> (std::sync::Arc<egui::Galley>, LineSub) {
+    let color = INK.sung;
+    let chars: Vec<char> = words.chars().collect();
+    let pf = theme::semibold(PRON_FONT * s);
+    let tf = theme::semibold(TRANS_FONT * s);
+    let mut sub = LineSub::default();
+    let units = pron
+        .and_then(|(_, u)| u)
+        .filter(|u| !u.is_empty() && u.iter().all(|(a, _)| *a < chars.len()) && u.windows(2).all(|w| w[0].0 < w[1].0) && u.iter().any(|(_, r)| !r.is_empty()));
+    let mut aligned = false;
+    let g = match units {
+        Some(units) => {
+            let row_h = painter.layout_no_wrap("Ag".into(), font.clone(), color).size().y;
+            let fmt = egui::TextFormat { font_id: font.clone(), color, line_height: Some(row_h + PRON_ROW * s), ..Default::default() };
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = wrap + 2.0;
+            let (mut x, mut slack) = (0.0, 0.0);
+            for (k, (a, r)) in units.iter().enumerate() {
+                let from = if k == 0 { 0 } else { *a };
+                let to = units.get(k + 1).map_or(chars.len(), |u| u.0);
+                let mut text: String = chars[from..to].iter().collect();
+                let w = painter.layout_no_wrap(text.clone(), font.clone(), color).size().x;
+                let w_ink = painter.layout_no_wrap(text.trim_end().to_string(), font.clone(), color).size().x;
+                let rw = if r.is_empty() { 0.0 } else { painter.layout_no_wrap(r.clone(), pf.clone(), color).size().x + PRON_GAP * s };
+                let mut lead = slack;
+                if x > 0.0 && x + lead + w_ink > wrap {
+                    text.insert(0, '\n');
+                    x = 0.0;
+                    lead = 0.0;
+                }
+                job.append(&text, lead, fmt.clone());
+                x += lead + w;
+                slack = (rw - w).max(0.0);
+            }
+            let g = painter.layout_job(job);
+            // Cada carácter, su glifo (con la esquina de su fila).
+            let flat: Vec<(egui::Pos2, &egui::epaint::text::Glyph)> = g.rows.iter().flat_map(|r| r.row.glyphs.iter().map(move |gl| (r.pos, gl))).collect();
+            if flat.len() == chars.len() {
+                aligned = true;
+                for (k, (a, r)) in units.iter().enumerate() {
+                    if r.is_empty() {
+                        continue;
+                    }
+                    let (rp, gl) = flat[*a];
+                    let rg = painter.layout_no_wrap(r.clone(), pf.clone(), color);
+                    let x = rp.x + gl.pos.x + gl.uv_rect.offset.x.max(0.0) - ink_left(&rg);
+                    let base = rp.y + gl.pos.y + PRON_DY * s;
+                    let b = units.get(k + 1).map_or(chars.len(), |u| u.0);
+                    sub.words.push((rg.clone(), egui::vec2(x, base - first_base(&rg)), *a as f32, b as f32));
+                }
+                sub.below = PRON_DY * s;
+            }
+            g
+        }
+        None => painter.layout(words.to_string(), font.clone(), color, wrap),
+    };
+    // Lo de debajo, en bloques.
+    let last_base = g.rows.last().and_then(|r| r.row.glyphs.first().map(|gl| r.pos.y + gl.pos.y)).unwrap_or_else(|| first_base(&g));
+    let left = ink_left(&g);
+    let mut cursor = last_base + sub.below;
+    let mut after_pron = aligned;
+    let mut block = |text: &str, f: &egui::FontId, dy: f32, is_trans: bool, cursor: &mut f32| {
+        let bg = painter.layout(text.to_string(), f.clone(), color, wrap);
+        let first = *cursor + dy;
+        let span = match (bg.rows.first(), bg.rows.last()) {
+            (Some(a), Some(b)) => b.pos.y - a.pos.y,
+            _ => 0.0,
+        };
+        sub.blocks.push((bg.clone(), egui::vec2(left - ink_left(&bg), first - first_base(&bg)), is_trans));
+        *cursor = first + span;
+    };
+    if let Some((p, _)) = pron.filter(|_| !aligned) {
+        block(p, &pf, PRON_DY * s, false, &mut cursor);
+        after_pron = true;
+    }
+    if let Some(t) = trans {
+        block(t, &tf, if after_pron { TRANS_AFTER_PRON } else { TRANS_DY } * s, true, &mut cursor);
+    }
+    sub.below = cursor - last_base;
+    (g, sub)
 }
 
 /// Icono activo de la columna de la letra (sincronizar, comentarios): verde y un punto de radio
@@ -742,7 +860,7 @@ impl App {
     fn track_lyric_icons(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, o: egui::Pos2, rule_y: f32, page: &TrackPage) {
         let icons: [(&'static str, &LibMask, &str); 4] = [
             ("song-lyr-sync", &sm::LYR_SYNC, ""),
-            ("song-lyr-translate", &sm::LYR_TRANSLATE, t("Traducir (pronto)")),
+            ("song-lyr-translate", &sm::LYR_TRANSLATE, t("Pronunciación y traducción")),
             ("song-lyr-comment", &sm::LYR_COMMENT, ""),
             ("song-lyr-size", &sm::LYR_SIZE, t("Tamaño de la letra (pulsa para el normal)")),
         ];
@@ -764,7 +882,7 @@ impl App {
                 _ => tip,
             };
             let r = ui.interact(Rect::from_center_size(c, vec2(40.0, 40.0)), ui.id().with(("track_lyr_icon", k)), Sense::click()).on_hover_text(tip);
-            let active = (k == 0 && on) || (k == 2 && self.track_notes);
+            let active = (k == 0 && on) || (k == 1 && (self.settings.lyrics_pron || self.settings.lyrics_trans)) || (k == 2 && self.track_notes);
             let base = if active { GREEN } else { INK.icon };
             let color = if r.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -775,6 +893,14 @@ impl App {
             paint_mask(painter, name, mask, px(painter, c), color);
             if active {
                 painter.circle_filled(pos2(c.x + 0.7, c.y + ICON_DOT_DY), ICON_DOT_R, color);
+            }
+            if k == 1 {
+                if r.clicked() {
+                    self.track_tr_menu = !self.track_tr_menu;
+                }
+                if self.track_tr_menu {
+                    self.lyrics_tr_menu(ui.ctx(), r.rect, &page.id);
+                }
             }
             if k == 2 && r.clicked() {
                 self.track_notes = !self.track_notes;
@@ -806,6 +932,115 @@ impl App {
                 self.lyrics_size_slider(ui, painter, o, c.y);
             }
         }
+    }
+
+    /// Menú del botón de traducir (a la derecha de `button`): «Pronunciación» y «Traducción», cada
+    /// una con su interruptor y, debajo, qué hay (o por qué no). Cristal como el de «Agrupar».
+    fn lyrics_tr_menu(&mut self, ctx: &egui::Context, button: Rect, id: &str) {
+        let p = theme::palette(ctx);
+        let dark = p.dark;
+        let rect = Rect::from_min_size(pos2((button.max.x + 6.0).round(), (button.min.y - 4.0).round()), vec2(TR_MENU_W, TR_ROW_H * 2.0 + TR_PAD * 2.0));
+        let text_on = if dark { Color32::from_gray(232) } else { p.text };
+        let text_sub = if dark { Color32::from_gray(140) } else { p.faint };
+        let extra = self.lyrics_extra.get(id).filter(|x| x.tl == crate::i18n::current()).cloned();
+        let lang = crate::i18n::languages().into_iter().find(|(c, _)| c == crate::i18n::current()).map(|(_, n)| n).unwrap_or_default();
+        let (pron, trans) = (self.settings.lyrics_pron, self.settings.lyrics_trans);
+        let pron_sub = match (&extra, pron) {
+            (_, false) => t("Cómo se lee la letra, debajo de cada verso").to_string(),
+            (None, true) => t("Buscando…").to_string(),
+            (Some(x), true) if !x.has_pron() => t("No hay para esta letra").to_string(),
+            (Some(x), true) if x.pron_apple => t("De Apple Music").to_string(),
+            (Some(_), true) => t("Calculada en Nanofy").to_string(),
+        };
+        let trans_sub = match (&extra, trans) {
+            (_, false) => crate::tr!("{}, debajo de cada verso", lang),
+            (Some(x), true) if x.trans_done && x.has_trans() => format!("{lang} · {}", x.trans_by),
+            (Some(x), true) if x.trans_done && x.trans_note == crate::lyrics_extra::SAME => t("La letra ya está en tu idioma").to_string(),
+            (Some(x), true) if x.trans_done && x.trans_note == crate::lyrics_extra::QUOTA => t("Se acabó el cupo diario de traducciones gratuitas").to_string(),
+            (Some(x), true) if x.trans_done && !x.trans_note.is_empty() => t("No se pudo traducir: sin conexión con el traductor").to_string(),
+            (Some(x), true) if x.trans_done => t("No hay traducción para esta letra").to_string(),
+            (_, true) => t("Traduciendo…").to_string(),
+        };
+        let mut flip: Option<usize> = None;
+        egui::Area::new(egui::Id::new("track_tr_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                ui.allocate_rect(rect, Sense::click());
+                let painter = ui.painter().clone();
+                if dark {
+                    painter.add(egui::Shape::Callback(egui::epaint::PaintCallback {
+                        rect,
+                        callback: std::sync::Arc::new(crate::raster::BackdropBlur { sigma: 56.0, corner: 9.0 }),
+                    }));
+                }
+                let glass = if dark { Color32::from_rgba_unmultiplied(34, 34, 34, 214) } else { Color32::from_rgba_unmultiplied(250, 250, 250, 240) };
+                painter.rect_filled(rect, CornerRadius::same(9), glass);
+                for (k, (title, sub, on)) in [(t("Pronunciación"), pron_sub.as_str(), pron), (t("Traducción"), trans_sub.as_str(), trans)].into_iter().enumerate() {
+                    let row = Rect::from_min_size(pos2(rect.min.x + TR_PAD, rect.min.y + TR_PAD + TR_ROW_H * k as f32), vec2(TR_MENU_W - TR_PAD * 2.0, TR_ROW_H));
+                    let r = ui.interact(row, egui::Id::new(("track_tr_row", k)), Sense::click());
+                    if r.hovered() {
+                        painter.rect_filled(row, CornerRadius::same(6), if dark { Color32::from_white_alpha(10) } else { p.hover });
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let g = painter.layout_no_wrap(title.to_string(), theme::semibold(15.0), text_on);
+                    text_on_baseline(&painter, pos2(row.min.x + 12.0 - ink_left(&g), row.min.y + 24.0), g, text_on);
+                    let g = galley_truncated(&painter, sub, theme::regular(12.5), text_sub, row.width() - 80.0);
+                    text_on_baseline(&painter, pos2(row.min.x + 12.0 - ink_left(&g), row.min.y + 43.0), g, text_sub);
+                    // Interruptor.
+                    let track = Rect::from_center_size(pos2(row.max.x - 30.0, row.center().y), vec2(36.0, 20.0));
+                    painter.rect_filled(track, CornerRadius::same(10), if on { GREEN } else if dark { Color32::from_gray(70) } else { p.card2 });
+                    let kt = ui.ctx().animate_bool_with_time(egui::Id::new(("track_tr_knob", k)), on, 0.12);
+                    painter.circle_filled(pos2(track.min.x + 10.0 + 16.0 * kt, track.center().y), 7.0, Color32::WHITE);
+                    if r.clicked() {
+                        flip = Some(k);
+                    }
+                }
+            });
+        match flip {
+            Some(0) => self.settings.lyrics_pron = !pron,
+            Some(_) => self.settings.lyrics_trans = !trans,
+            None => {}
+        }
+        if flip.is_some() {
+            self.draft.lyrics_pron = self.settings.lyrics_pron;
+            self.draft.lyrics_trans = self.settings.lyrics_trans;
+            if !self.ephemeral {
+                self.settings.save(&self.paths);
+            }
+        }
+        let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !rect.contains(q) && !button.contains(q)));
+        if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.track_tr_menu = false;
+        }
+    }
+
+    /// Pronunciación y traducción de la letra de la página, si están encendidas: de la memoria,
+    /// del disco o pidiéndolas (la traducción solo si está encendida: gasta el cupo de MyMemory).
+    fn track_extra(&mut self, page: &TrackPage, lyrics: &Lyrics) -> Option<std::sync::Arc<crate::lyrics_extra::LyricsExtra>> {
+        let (pron, trans) = (self.settings.lyrics_pron, self.settings.lyrics_trans);
+        if !pron && !trans {
+            return None;
+        }
+        let tl = crate::i18n::current();
+        let lines: Vec<&str> = lyrics.lines.iter().map(|l| l.words.trim()).collect();
+        let key = crate::lyrics_extra::lines_key(&lines, tl);
+        let fresh = |x: &crate::lyrics_extra::LyricsExtra| x.key == key && x.tl == tl;
+        if !self.lyrics_extra.get(&page.id).is_some_and(|x| fresh(x)) {
+            if let Some(x) = self.lyrics_extra_from_disk(&page.id, tl).filter(|x| fresh(x)) {
+                self.lyrics_extra.insert(page.id.clone(), std::sync::Arc::new(x));
+            }
+        }
+        let have = self.lyrics_extra.get(&page.id).filter(|x| fresh(x)).cloned();
+        if have.is_none() || (trans && !have.as_ref().is_some_and(|x| x.trans_done)) {
+            let artist = page.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+            let album = page.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+            self.request_once(
+                &format!("lyrx:{}:{key}:{trans}", page.id),
+                Req::LyricsExtra { id: page.id.clone(), name: page.name.clone(), artist, album, duration_ms: page.duration_ms, lines: lines.iter().map(|l| l.to_string()).collect(), tl: tl.to_string(), translate: trans },
+            );
+        }
+        have
     }
 
     /// El deslizador del tamaño de la letra, a la derecha de «Aa» (centrado en `y`): se pulsa o
@@ -905,23 +1140,33 @@ impl App {
         };
         let size = lyric_size(self.settings.lyrics_size);
         let font = theme::semibold(size.font);
+        // Pronunciación y traducción (botón de traducir), si están encendidas y ya llegaron.
+        let lx = self.track_extra(page, &lyrics).filter(|x| x.pron.len() == lyrics.lines.len());
+        let show_pron = self.settings.lyrics_pron;
+        let show_trans = self.settings.lyrics_trans;
         let mut rows: Vec<(f32, Option<std::sync::Arc<egui::Galley>>)> = Vec::with_capacity(lyrics.lines.len());
+        let mut subs: Vec<LineSub> = Vec::with_capacity(lyrics.lines.len());
         let mut y = size.first;
-        for line in &lyrics.lines {
+        for (i, line) in lyrics.lines.iter().enumerate() {
             let words = line.words.trim();
             if words.is_empty() {
                 rows.push((y, None));
+                subs.push(LineSub::default());
                 y += size.blank;
                 continue;
             }
-            let g = painter.layout(words.to_string(), font.clone(), INK.sung, wrap);
+            let pron = lx.as_deref().filter(|_| show_pron).map(|x| (x.pron[i].as_str(), x.units[i].as_deref())).filter(|(p, _)| !p.is_empty());
+            let trans = lx.as_deref().filter(|_| show_trans).map(|x| x.trans[i].as_str()).filter(|t| !t.is_empty());
+            let (g, sub) = layout_line(&painter, words, &font, wrap, size.font / LINE_FONT, pron, trans);
             let extra = match (g.rows.first(), g.rows.last()) {
                 (Some(a), Some(b)) => b.pos.y - a.pos.y,
                 _ => 0.0,
             };
             rows.push((y, Some(g)));
-            y += size.pitch + extra;
+            y += size.pitch + extra + sub.below;
+            subs.push(sub);
         }
+        let belows: Vec<f32> = subs.iter().map(|s| s.below).collect();
         let end = rule_nat + y + 40.0;
 
         // Seguir la canción: solo con la letra fija arriba (se bajó hasta ella) o recién encendida.
@@ -994,13 +1239,13 @@ impl App {
             let base = o.y + rule_nat + rows[i].0;
             let lead = ink_left(g);
             let min = pos2((o.x + line_x - lead).round(), (base - first_base(g)).round());
-            Some(Rect::from_min_size(min, g.size()))
+            Some(Rect::from_min_size(min, g.size() + vec2(0.0, belows[i])))
         };
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| clip.contains(*p));
         let hovered_span = pointer.and_then(|p| (0..rows.len()).find(|&i| line_area(i).is_some_and(|a| a.expand2(vec2(HL_PAD_L, 8.0)).contains(p)))).and_then(span_of);
         for (k, fill) in [(sel, HL_FILL), (hovered_span.filter(|h| Some(*h) != sel), HL_HOVER)] {
             if let Some(span) = k.map(|k| spans[k]) {
-                for (r, corners) in highlight_rects(&rows, span.first, span.last, o, rule_nat, line_x, size) {
+                for (r, corners) in highlight_rects(&rows, &belows, span.first, span.last, o, rule_nat, line_x, size) {
                     painter.rect_filled(r, corners, fill);
                 }
             }
@@ -1010,7 +1255,7 @@ impl App {
             let base = o.y + rule_nat + base;
             let lead = ink_left(g);
             let min = pos2((o.x + line_x - lead).round(), (base - first_base(g)).round());
-            let area = Rect::from_min_size(min, g.size());
+            let area = Rect::from_min_size(min, g.size() + vec2(0.0, subs[i].below));
             if area.max.y < clip.min.y || area.min.y > clip.max.y {
                 continue;
             }
@@ -1038,6 +1283,34 @@ impl App {
                         painter.with_clip_rect(c).galley_with_override_text_color(min, g.clone(), INK.sung);
                     }
                 }
+            }
+            // Pronunciación palabra a palabra: cada palabra se ilumina con lo cantado de la suya.
+            let ahead = if hovered { INK.ahead.gamma_multiply(1.8) } else { INK.ahead };
+            let partial = match sung {
+                Some(Some(c)) => Some(c),
+                _ => None,
+            };
+            for (rg, off, a, b) in &subs[i].words {
+                let at = min + *off;
+                let f = if past { 1.0 } else { partial.map_or(0.0, |c| ((c - a) / (b - a).max(1.0)).clamp(0.0, 1.0)) };
+                if f < 1.0 {
+                    painter.galley_with_override_text_color(at, rg.clone(), ahead);
+                }
+                if f > 0.0 {
+                    let right = if f >= 1.0 { at.x + rg.size().x + 3.0 } else { at.x + f * rg.size().x };
+                    let c = Rect::from_min_max(pos2(at.x - 3.0, at.y - 2.0), pos2(right, at.y + rg.size().y + 4.0)).intersect(clip);
+                    painter.with_clip_rect(c).galley_with_override_text_color(at, rg.clone(), INK.sung);
+                }
+            }
+            // En bloque (la pronunciación entera, la traducción): encendido el verso que suena.
+            let lit = past || (follow && cur_line == Some(i));
+            for (bg, off, is_trans) in &subs[i].blocks {
+                let color = match (lit, is_trans) {
+                    (true, true) => INK.sung.gamma_multiply(0.72),
+                    (true, false) => INK.sung,
+                    (false, _) => ahead,
+                };
+                painter.galley_with_override_text_color(min + *off, bg.clone(), color);
             }
             if hit.is_some_and(|r| r.clicked()) {
                 // Con las explicaciones, el primer clic en un verso explicado lo elige (se ve su
@@ -1247,12 +1520,14 @@ impl App {
 /// renglón vacío parte el resaltado), con las esquinas redondeadas solo donde la forma tiene una
 /// esquina hacia fuera: arriba y abajo del todo, y a la derecha donde un renglón es más ancho que
 /// el de al lado (la esquina interior del escalón queda recta).
-fn highlight_rects(rows: &[(f32, Option<std::sync::Arc<egui::Galley>>)], first: usize, last: usize, o: egui::Pos2, rule: f32, line_x: f32, size: LyricSize) -> Vec<(Rect, CornerRadius)> {
+#[allow(clippy::too_many_arguments)]
+fn highlight_rects(rows: &[(f32, Option<std::sync::Arc<egui::Galley>>)], belows: &[f32], first: usize, last: usize, o: egui::Pos2, rule: f32, line_x: f32, size: LyricSize) -> Vec<(Rect, CornerRadius)> {
     let mut boxes: Vec<Option<Rect>> = Vec::new();
-    for (base, g) in rows.iter().take(last + 1).skip(first) {
+    for (k, (base, g)) in rows.iter().enumerate().take(last + 1).skip(first) {
         boxes.push(g.as_ref().map(|g| {
             let base = o.y + rule + base;
             let last_base = base
+                + belows.get(k).copied().unwrap_or(0.0)
                 + match (g.rows.first(), g.rows.last()) {
                     (Some(a), Some(b)) => b.pos.y - a.pos.y,
                     _ => 0.0,

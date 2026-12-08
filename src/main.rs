@@ -16,6 +16,7 @@ mod genius;
 mod genres_deezer;
 mod video;
 mod images;
+mod lyrics_extra;
 mod lyrics_sources;
 mod media;
 mod mixprobe;

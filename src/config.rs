@@ -242,6 +242,10 @@ pub struct Settings {
     /// Tamaño de la letra en la página de canción: la posición del deslizador «Aa», de 0 (la más
     /// pequeña) a 1 (la más grande); 0,6 es el normal.
     pub lyrics_size: f32,
+    /// Página de canción: la pronunciación de la letra (romaji, romanización…) debajo de cada
+    /// verso, y su traducción al idioma de la interfaz (botón de traducir).
+    pub lyrics_pron: bool,
+    pub lyrics_trans: bool,
     /// Secciones del inicio fijadas arriba y ocultas (ids de sección).
     pub home_pinned: Vec<String>,
     pub home_hidden: Vec<String>,
@@ -306,6 +310,8 @@ impl Default for Settings {
             library_kind: 0,
             lyrics_sync: true,
             lyrics_size: LYRICS_SIZE_DEFAULT,
+            lyrics_pron: false,
+            lyrics_trans: false,
             home_pinned: Vec::new(),
             home_hidden: Vec::new(),
             home_order: Vec::new(),

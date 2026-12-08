@@ -295,6 +295,9 @@ pub enum Req {
     TrackPage(String),
     /// Explicaciones de Genius de la canción `id` (ver `crate::genius`).
     Genius { id: String, name: String, artist: String },
+    /// Pronunciación y, con `translate`, traducción a `tl` de los renglones `lines` de la letra
+    /// de `id` (ver `crate::lyrics_extra`).
+    LyricsExtra { id: String, name: String, artist: String, album: String, duration_ms: u32, lines: Vec<String>, tl: String, translate: bool },
     /// Radio de una canción: Spotify la genera como playlist; devuelve su id.
     RadioPlaylist(String),
     /// Playlists creadas por el propio artista (búsqueda filtrada por propietario).
@@ -498,6 +501,7 @@ pub enum Resp {
     TrackPage(Box<TrackPage>),
     /// `None`: Genius no tiene esa canción (o no la encontramos con seguridad).
     Genius { id: String, song: Option<crate::genius::GeniusSong> },
+    LyricsExtra { id: String, extra: crate::lyrics_extra::LyricsExtra },
     RadioPlaylist { playlist_id: String },
     ArtistPlaylists { id: String, playlists: Vec<Playlist> },
     ArtistAlbums(Vec<AlbumRef>),
@@ -1809,6 +1813,14 @@ impl Client {
     /// «musixmatch-word» (por palabras) o «musixmatch» (por renglones). Si un servidor no
     /// responde se prueba el siguiente; un «no encontrada» basta.
     fn lyrics_plus(&self, id: &str, name: &str, artist: &str, album: &str, dur_s: u32, source: &str) -> Option<Lyrics> {
+        let v = self.lyrics_plus_value(name, artist, album, dur_s, source)?;
+        let l = crate::lyrics_sources::parse_kpoe(id, &v, "Musixmatch")?;
+        log::info!("letra de Musixmatch ({source}): {} renglones", l.lines.len());
+        Some(l)
+    }
+
+    /// La respuesta de Lyrics+ (`source`: «musixmatch-word», «musixmatch», «apple»…) tal cual.
+    fn lyrics_plus_value(&self, name: &str, artist: &str, album: &str, dur_s: u32, source: &str) -> Option<Value> {
         const SERVERS: [&str; 3] = ["https://lyricsplus.prjktla.my.id", "https://lyricsplus.binimum.org", "https://lyricsplus.prjktla.workers.dev"];
         let first_artist = artist.split(',').next().unwrap_or(artist).trim();
         let mut query = format!("title={}&artist={}&source={source}", urlencode(name), urlencode(first_artist));
@@ -1845,10 +1857,7 @@ impl Client {
                 self.lyrics_plus_down.lock().unwrap_or_else(|e| e.into_inner())[k] = Some(Instant::now() + Duration::from_secs(120));
                 continue;
             }
-            let v: Value = resp.body_mut().read_json().ok()?;
-            let l = crate::lyrics_sources::parse_kpoe(id, &v, "Musixmatch")?;
-            log::info!("letra de Musixmatch ({source}): {} renglones", l.lines.len());
-            return Some(l);
+            return resp.body_mut().read_json().ok();
         }
         None
     }
@@ -3886,6 +3895,22 @@ impl Client {
             }
             Req::TrackPage(id) => self.track_page(id).map(|p| Resp::TrackPage(Box::new(p))),
             Req::Genius { id, name, artist } => self.genius(name, artist).map(|song| Resp::Genius { id: id.clone(), song }),
+            Req::LyricsExtra { id, name, artist, album, duration_ms, lines, tl, translate } => {
+                let t0 = Instant::now();
+                let apple = self.lyrics_plus_value(name, artist, album, duration_ms / 1000, "apple");
+                let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                let extra = crate::lyrics_extra::build(&self.ext_agent, &refs, tl, apple.as_ref(), *translate);
+                log::info!(
+                    "[traducción] «{name}»: Apple {}, pronunciación {} renglones, traducción {} ({}{}) en {} ms",
+                    if apple.is_some() { "sí" } else { "no" },
+                    extra.pron.iter().filter(|p| !p.is_empty()).count(),
+                    extra.trans.iter().filter(|p| !p.is_empty()).count(),
+                    extra.trans_by,
+                    if extra.trans_note.is_empty() { String::new() } else { format!("; {}", extra.trans_note) },
+                    t0.elapsed().as_millis()
+                );
+                Ok(Resp::LyricsExtra { id: id.clone(), extra })
+            }
             Req::ArtistListeners(id) => Ok(Resp::ArtistListeners(self.artist_listeners(id)?)),
             Req::ArtistTop(id) => {
                 // /artists/{id}/top-tracks está restringido: usamos los metadatos internos. La

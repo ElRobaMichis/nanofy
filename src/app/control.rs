@@ -1009,6 +1009,20 @@ impl App {
                 self.set_lyrics_size(v as f32, false);
                 ok()
             }
+            // Pronunciación (`pron`) y traducción (`trans`) de la letra de la página de canción
+            // (sin guardar) y su menú (`menu`).
+            "lyrics_extra" => {
+                if let Some(v) = cmd.get("pron").and_then(|v| v.as_bool()) {
+                    self.settings.lyrics_pron = v;
+                }
+                if let Some(v) = cmd.get("trans").and_then(|v| v.as_bool()) {
+                    self.settings.lyrics_trans = v;
+                }
+                if let Some(v) = cmd.get("menu").and_then(|v| v.as_bool()) {
+                    self.track_tr_menu = v;
+                }
+                ok()
+            }
             // Pestaña de la página de canción (0 Letra, 1 Créditos, 2 Más como esta) y su
             // desplazamiento (px desde arriba).
             "track_tab" => {
@@ -1891,6 +1905,16 @@ impl App {
             "queue_recent": self.queue_recent,
             "lyrics_sync": self.settings.lyrics_sync,
             "lyrics_size": self.settings.lyrics_size,
+            "lyrics_extra": match self.page() {
+                Page::Track(id) => self.lyrics_extra.get(id).map(|x| json!({
+                    "src": x.src, "pron_apple": x.pron_apple, "trans_by": x.trans_by, "trans_note": x.trans_note,
+                    "pron": x.pron.iter().filter(|p| !p.is_empty()).count(),
+                    "aligned": x.units.iter().filter(|u| u.is_some()).count(),
+                    "trans": x.trans.iter().filter(|p| !p.is_empty()).count(),
+                    "sample": x.pron.iter().zip(&x.trans).zip(&x.units).filter(|((p, _), _)| !p.is_empty()).take(4).map(|((p, t), u)| json!({"pron": p, "trans": t, "units": u})).collect::<Vec<_>>(),
+                })),
+                _ => None,
+            },
             "lyrics_offset": self.lyrics_offset,
             "track_page": match self.page() {
                 Page::Track(id) => match self.track_pages.get(id) {

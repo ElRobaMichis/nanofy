@@ -4492,9 +4492,11 @@ impl App {
         });
     }
 
-    /// Dónde se guarda la letra de una canción.
+    /// Dónde se guarda la letra de una canción. En «lyrics2» desde 1.37.1: en «lyrics» podía haber
+    /// letras de BiniLyrics de otra canción del mismo artista (ver `pick_lrcred`), que se
+    /// habrían seguido mostrando 30 días; esa carpeta se borra al guardar la primera.
     fn lyrics_file(&self, id: &str) -> PathBuf {
-        self.paths.cache_dir.join("lyrics").join(format!("{id}.json"))
+        self.paths.cache_dir.join("lyrics2").join(format!("{id}.json"))
     }
 
     /// La letra guardada de una canción, si tiene menos de 30 días.
@@ -4510,9 +4512,13 @@ impl App {
     /// Guarda la letra (en segundo plano: no frena el fotograma).
     fn lyrics_to_disk(&self, l: &Lyrics) {
         let path = self.lyrics_file(&l.track_id);
+        let old = self.paths.cache_dir.join("lyrics");
         let Ok(json) = serde_json::to_string(l) else { return };
         std::thread::spawn(move || {
             if let Some(dir) = path.parent() {
+                if !dir.exists() {
+                    let _ = std::fs::remove_dir_all(old);
+                }
                 let _ = std::fs::create_dir_all(dir);
             }
             let _ = std::fs::write(path, json);

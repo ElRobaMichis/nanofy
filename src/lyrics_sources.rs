@@ -307,15 +307,17 @@ pub fn pick_lrcred(results: &[Value], title: &str, artist: &str, album: &str, du
             continue;
         }
         let (r_full, r_base, r_art, r_alb) = (norm(s("track_name")), base_title(s("track_name")), norm(s("artist_name")), norm(s("album_name")));
-        let mut score = 0;
-        score += if !full.is_empty() && full == r_full {
+        // Otro título es otra canción, aunque el artista y la duración casen: «Antes De Ti» (del
+        // EP «Amor Completo», 243 s) salía como letra de «Amor Completo» (241 s), la única de la
+        // búsqueda con tiempos por palabra.
+        let mut score = if !full.is_empty() && full == r_full {
             50
         } else if !base.is_empty() && base == r_base {
             35
         } else if !base.is_empty() && !r_base.is_empty() && (r_base.contains(&base) || base.contains(&r_base)) {
             15
         } else {
-            -40
+            continue;
         };
         score += if !art.is_empty() && art == r_art {
             30
@@ -446,5 +448,19 @@ mod tests {
         assert_ne!(pick(369, "word").as_deref(), Some("cover"));
         // Otra duración (la de la radio edit): esa.
         assert_eq!(pick(248, "word").as_deref(), Some("radio"));
+    }
+
+    #[test]
+    fn otro_titulo_nunca_es_esta_cancion() {
+        // La búsqueda de «Amor Completo» de Mon Laferte (lrc.red): la única por palabras es «Antes
+        // De Ti», del EP que se llama «Amor Completo», con casi la misma duración.
+        let r: Vec<Value> = serde_json::from_str(
+            r#"[{"track_name":"Amor Completo","artist_name":"Mon Laferte","album_name":"Mon Laferte, Vol. 1","duration":242,"timing_type":"line","lyricsUrl":"amor"},
+                {"track_name":"Antes De Ti","artist_name":"Mon Laferte","album_name":"Mon Laferte. Amor Completo - EP","duration":243,"timing_type":"word","lyricsUrl":"antes"}]"#,
+        )
+        .unwrap();
+        let pick = |timing| pick_lrcred(&r, "Amor Completo", "Mon Laferte", "Mon Laferte (Vol. 1)", 241, timing);
+        assert_eq!(pick("word"), None);
+        assert_eq!(pick("line").as_deref(), Some("amor"));
     }
 }

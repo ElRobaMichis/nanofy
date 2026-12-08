@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "nanofy"
-version = "1.37.0"
+version = "1.37.1"
 dependencies = [
  "base64 0.22.1",
  "directories",

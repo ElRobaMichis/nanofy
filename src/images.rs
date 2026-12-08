@@ -347,7 +347,7 @@ impl Images {
                 let bytes = img.pixels.len() * 4;
                 if let Some(url) = key.split_once('|').map(|(_, u)| u.to_string()) {
                     self.means.entry(url.clone()).or_insert_with(|| mean_color(&img));
-                    self.bottoms.entry(url.clone()).or_insert_with(|| bottom_color(&img));
+                    self.bottoms.entry(url.clone()).or_insert_with(|| if url.contains("/img/daily/") { daily_label_color(&img) } else { bottom_color(&img) });
                     self.colors.entry(url).or_insert_with(|| dominant_color(&img));
                 }
                 Slot::Ready {
@@ -722,6 +722,31 @@ fn mean_color(img: &ColorImage) -> egui::Color32 {
     egui::Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8)
 }
 
+/// Color de un Daily Mix con la portada nueva (`…/img/daily/…`): no lleva franja abajo (el 3 % de
+/// abajo es la foto) sino la etiqueta «Daily Mix» del color del mix abajo a la izquierda (x del 2 al
+/// 40 %, y del 83 al 91 %). Media de esa zona ponderada por saturación: el texto negro y lo que
+/// asoma de la foto apenas cuentan.
+fn daily_label_color(img: &ColorImage) -> egui::Color32 {
+    let [w, h] = img.size;
+    let (mut r, mut g, mut b, mut ws) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for y in h * 83 / 100..=(h * 91 / 100).min(h.saturating_sub(1)) {
+        for px in &img.pixels[y * w + w * 2 / 100..y * w + w * 40 / 100] {
+            let (pr, pg, pb) = (px.r() as f64, px.g() as f64, px.b() as f64);
+            let max = pr.max(pg).max(pb);
+            let sat = if max > 0.0 { (max - pr.min(pg).min(pb)) / max } else { 0.0 };
+            let wt = sat * sat * max / 255.0 + 0.002;
+            r += pr * wt;
+            g += pg * wt;
+            b += pb * wt;
+            ws += wt;
+        }
+    }
+    if ws <= 0.0 {
+        return bottom_color(img);
+    }
+    egui::Color32::from_rgb((r / ws).round() as u8, (g / ws).round() as u8, (b / ws).round() as u8)
+}
+
 /// Color medio del 3 % de abajo de la imagen: la franja de color de los mixes de Spotify.
 fn bottom_color(img: &ColorImage) -> egui::Color32 {
     let [w, h] = img.size;
@@ -809,6 +834,22 @@ pub fn bar_color(raw: egui::Color32, dark: bool) -> egui::Color32 {
 
 #[cfg(test)]
 mod tests {
+    /// Daily Mix con la portada nueva: el color de la etiqueta, no el de la foto de debajo ni el
+    /// del texto negro de encima.
+    #[test]
+    fn color_de_la_etiqueta_del_daily_mix() {
+        let (w, h) = (100usize, 100usize);
+        let mut px = vec![egui::Color32::from_rgb(170, 155, 135); w * h];
+        for y in 82..93 {
+            for x in 2..42 {
+                px[y * w + x] = if x % 5 == 0 { egui::Color32::BLACK } else { egui::Color32::from_rgb(207, 131, 176) };
+            }
+        }
+        let img = ColorImage::new([w, h], px);
+        let c = daily_label_color(&img);
+        assert!((c.r() as i32 - 207).abs() < 8 && (c.g() as i32 - 131).abs() < 8 && (c.b() as i32 - 176).abs() < 8, "{c:?}");
+    }
+
     use super::*;
     use egui::Color32;
 

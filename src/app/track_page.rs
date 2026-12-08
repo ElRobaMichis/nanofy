@@ -1157,6 +1157,7 @@ impl App {
                 selectable: true,
                 select: false,
                 cols_w: None,
+                big: false,
             },
         );
         top + c.min_rect().height() + 24.0

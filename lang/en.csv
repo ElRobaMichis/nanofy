@@ -75,6 +75,7 @@ Artista,Artist
 Cargando…,Loading…
 Nada por aquí.,Nothing here.
 {} seguidores,{} followers
+{} oyentes mensuales,{} monthly listeners
 Reproducir,Play
 Añadir populares a una playlist,Add popular tracks to a playlist
 Añadir populares a la cola,Add popular tracks to queue
@@ -89,12 +90,12 @@ Buscar dentro del artista,Search within artist
 Buscar en {},Search in {}
 Lista,List
 Cuadrícula,Grid
-Tus más escuchadas,Your top tracks
+Tus más escuchadas,Your most played
 Todavía no has escuchado nada de {} en Nanofy.,You haven't listened to anything by {} on Nanofy yet.
 Populares,Popular
 Cargando,Loading
 Los fans también escuchan,Fans also like
-Selección del artista,Artist pick
+Selección del artista,Artist Pick
 Último lanzamiento,Latest release
 Sin novedades.,No new releases.
 Leer más,Read more
@@ -639,8 +640,9 @@ Controla la música con el teclado y desde el sistema.,Control the music with th
 Teclas multimedia,Media keys
 Precarga inteligente,Smart preload
 Prepara la canción sobre la que pasas el ratón para que suene al instante.,Prepares the song under your mouse so it plays instantly.
+Auto,Auto
 Límite de fotogramas,Frame limit
-Solo durante animaciones; en reposo no se repinta.,Only during animations; nothing is redrawn when idle.
+«Auto» va a la frecuencia de tu monitor. Solo durante animaciones; en reposo no se repinta.,“Auto” follows your monitor's refresh rate. Only during animations; nothing is redrawn when idle.
 Caché de audio,Audio cache
 Las canciones descargadas y ya escuchadas se guardan aquí.,Downloaded and already played songs are stored here.
 {} portadas · {},{} covers · {}

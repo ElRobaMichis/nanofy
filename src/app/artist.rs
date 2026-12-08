@@ -49,6 +49,18 @@ const CARD_SMALL_FONT: f32 = 13.25;
 const CARD_TITLE: Color32 = Color32::from_gray(212);
 const CARD_DIM: Color32 = Color32::from_gray(114);
 
+// --- Columna derecha del inicio del artista (Artist.png) --------------------------------------
+/// Ancho de la columna (el del retrato) y lo que queda hasta el borde del panel.
+const PICK_COL_W: f32 = 320.0;
+const PICK_COL_MARGIN: f32 = 15.0;
+const PICK_CARD_W: f32 = 314.0;
+const PICK_CARD_H: f32 = 150.0;
+const PICK_CARD_BG: Color32 = Color32::from_rgb(11, 11, 13);
+const PICK_COVER: f32 = 120.0;
+const PICK_TEXT_FONT: f32 = 14.75;
+const PICK_TEXT: Color32 = Color32::from_gray(232);
+const PICK_IMAGE_H: f32 = 214.0;
+
 impl App {
     pub fn artist_page(&mut self, ui: &mut egui::Ui, id: String) {
         if !self.signed_in() {
@@ -150,8 +162,13 @@ impl App {
         let g = galley_truncated(&painter, name, theme::bold(HERO_TITLE_FONT), HERO_TITLE, (hero.width() - 36.0 - 380.0).max(80.0));
         text_on_baseline(&painter, pos2(hero.min.x + 36.0, hero.max.y - 86.0), g, HERO_TITLE);
         let followers = page.artist.as_ref().and_then(|a| a.followers.as_ref().and_then(|f| f.total));
-        if let Some(n) = followers {
-            let g = painter.layout_no_wrap(tr!("{} seguidores", fmt_thousands(n)), theme::regular(HERO_SUB_FONT), HERO_SUB);
+        let sub = match (page.listeners, followers) {
+            (Some(n), _) => Some(tr!("{} oyentes mensuales", fmt_thousands(n))),
+            (None, Some(n)) => Some(tr!("{} seguidores", fmt_thousands(n))),
+            _ => None,
+        };
+        if let Some(sub) = sub {
+            let g = painter.layout_no_wrap(sub, theme::regular(HERO_SUB_FONT), HERO_SUB);
             text_on_baseline(&painter, pos2(hero.min.x + 37.0, hero.max.y - 36.0), g, HERO_SUB);
         }
 
@@ -231,6 +248,7 @@ impl App {
         let sep_y = row.max.y - 0.5;
         let font = theme::regular(TAB_FONT);
         let mut x = row.min.x + 44.0;
+        let mut underline: Option<Rect> = None;
         for (i, label) in ARTIST_TABS.iter().enumerate() {
             let selected = self.artist_tab == i as u8;
             let g = ui.painter().layout_no_wrap(t(*label).to_string(), font.clone(), TAB_TEXT);
@@ -241,8 +259,7 @@ impl App {
             let g = ui.painter().layout_no_wrap(t(*label).to_string(), font.clone(), color);
             text_on_baseline(ui.painter(), pos2(x, base), g, color);
             if selected {
-                let under = Rect::from_min_max(pos2(x - 6.0, sep_y - 1.2), pos2(x + w + 6.0, sep_y + 1.5));
-                ui.painter().rect_filled(under, CornerRadius::same(1), GREEN);
+                underline = Some(Rect::from_min_max(pos2(x - 6.0, sep_y - 0.5), pos2(x + w + 9.0, sep_y + 1.5)));
             }
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -297,6 +314,9 @@ impl App {
             }
         }
         ui.painter().line_segment([pos2(row.min.x, sep_y), pos2(row.max.x, sep_y)], egui::Stroke::new(1.0, SEPARATOR));
+        if let Some(u) = underline {
+            ui.painter().rect_filled(u, CornerRadius::same(1), GREEN);
+        }
     }
 
     /// «Tus más escuchadas» de un artista, en el orden de la página: las 5 que más has escuchado
@@ -345,20 +365,22 @@ impl App {
     ) {
         let p = theme::palette(ui.ctx());
         let width = ui.available_width();
-        let right_w = if width >= 980.0 { 300.0 } else { 0.0 };
-        let top = ui.cursor().min;
-        let left_w = if right_w > 0.0 { width - right_w - 24.0 } else { width };
-        let mut l = child_in(ui, Rect::from_min_size(top, vec2(left_w, f32::INFINITY)), Layout::top_down(Align::Min));
+        let right_w = if width >= 980.0 { PICK_COL_W } else { 0.0 };
+        let top = ui.cursor().min + vec2(0.0, 2.0);
+        let right_x = top.x + width - PICK_COL_W - PICK_COL_MARGIN;
+        let left_w = if right_w > 0.0 { right_x - 24.0 - top.x - 2.0 } else { width - 2.0 };
+        let mut l = child_in(ui, Rect::from_min_size(top + vec2(2.0, 0.0), vec2(left_w, f32::INFINITY)), Layout::top_down(Align::Min));
         l.set_width(left_w);
 
         // Pulsar una canción de estas dos secciones sigue con las demás de la sección y luego con
         // el autoplay del artista (ver `artist_play_target`).
         let artist_uri = format!("spotify:artist:{id}");
-        let rows = RowOpts { source: Source::TracksIn(&artist_uri), ..RowOpts::tracks(true, false) };
+        let rows = RowOpts { source: Source::TracksIn(&artist_uri), big: true, ..RowOpts::tracks(true, false) };
 
         // Tus más escuchadas (registro local de reproducciones)
         let mine: Vec<Track> = self.artist_mine(id).into_iter().filter(|t| matches(&t.name)).collect();
-        Self::section_title(&mut l, t("Tus más escuchadas"));
+        Self::artist_section_title(&mut l, t("Tus más escuchadas"));
+        l.add_space(6.0);
         if mine.is_empty() {
             l.label(RichText::new(tr!("Todavía no has escuchado nada de {} en Nanofy.", name)).small().color(p.weak));
         } else {
@@ -367,7 +389,8 @@ impl App {
 
         // Populares
         let popular: Vec<Track> = page.top.iter().filter(|t| matches(&t.name)).cloned().collect();
-        Self::section_title(&mut l, t("Populares"));
+        Self::artist_section_title(&mut l, t("Populares"));
+        l.add_space(6.0);
         if popular.is_empty() {
             if page.top.is_empty() {
                 Self::loading(&mut l, t("Cargando"));
@@ -394,6 +417,7 @@ impl App {
                                 pinned: false,
                             },
                         );
+                        self.hover_prefetch(&r, &Page::Artist(ar.id.clone()));
                         if r.clicked() {
                             self.actions.push(Action::Go(Page::Artist(ar.id.clone())));
                         }
@@ -413,49 +437,23 @@ impl App {
         // Columna derecha: selección del artista, retrato, biografía y géneros
         let mut right_h = 0.0;
         if right_w > 0.0 {
-            let mut r = child_in(ui, Rect::from_min_size(pos2(top.x + left_w + 24.0, top.y), vec2(right_w, f32::INFINITY)), Layout::top_down(Align::Min));
+            let mut r = child_in(ui, Rect::from_min_size(pos2(right_x, top.y), vec2(right_w, f32::INFINITY)), Layout::top_down(Align::Min));
             r.set_width(right_w);
-            Self::section_title(&mut r, t("Selección del artista"));
+            Self::artist_section_title(&mut r, t("Selección del artista"));
+            r.add_space(9.0);
             let latest = view.and_then(|v| v.latest.clone());
             match latest {
-                Some(al) => {
-                    let resp = egui::Frame::new()
-                        .fill(p.card2)
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(10)
-                        .show(&mut r, |ui| {
-                            ui.set_width(right_w - 20.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 12.0;
-                                self.cover(ui, al.cover(300), 84.0, false);
-                                ui.vertical(|ui| {
-                                    ui.set_width(right_w - 20.0 - 96.0);
-                                    ui.label(RichText::new(t("Último lanzamiento")).small().color(p.weak));
-                                    ui.add(Label::new(RichText::new(&al.name).strong()).wrap());
-                                    ui.label(RichText::new(al.year()).small().color(p.weak));
-                                });
-                            });
-                        })
-                        .response
-                        .interact(Sense::click());
-                    if resp.hovered() {
-                        r.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if resp.clicked() {
-                        if let Some(aid) = &al.id {
-                            self.actions.push(Action::Go(Page::Album(aid.clone())));
-                        }
-                    }
-                }
+                Some(al) => self.artist_pick_card(&mut r, &al),
                 None => {
                     r.label(RichText::new(t("Sin novedades.")).small().color(p.weak));
                 }
             }
-            r.add_space(12.0);
+            // Retrato: 320 px de ancho, 30 por debajo de la tarjeta (con el espaciado del Ui).
+            r.add_space(23.0);
             let portrait = page.artist.as_ref().and_then(|a| a.cover(640).map(|s| s.to_string()));
             if portrait.is_some() {
-                let (rect, _) = r.allocate_exact_size(vec2(right_w, right_w * 0.66), Sense::hover());
-                self.cover_in(&mut r, portrait.as_deref(), rect, 12);
+                let (rect, _) = r.allocate_exact_size(vec2(PICK_COL_W, PICK_IMAGE_H), Sense::hover());
+                self.cover_in(&mut r, portrait.as_deref(), rect, 8);
                 r.add_space(10.0);
             }
             if let Some(bio) = view.map(|v| v.biography.clone()).filter(|b| !b.is_empty()) {
@@ -484,6 +482,54 @@ impl App {
         ui.allocate_rect(Rect::from_min_size(top, vec2(width, left_h.max(right_h))), Sense::hover());
     }
 
+    /// Título de sección del inicio del artista: como `section_title` pero de 20,75 (Artist.png:
+    /// «Your most played» mide 168 px, 6 más que con los 20 de las demás páginas).
+    fn artist_section_title(ui: &mut egui::Ui, text: &str) {
+        ui.add_space(14.0);
+        ui.label(RichText::new(text).font(theme::bold(20.75)));
+        ui.add_space(6.0);
+    }
+
+    /// Tarjeta de «Selección del artista» (Artist.png): 314 × 150 un poco más clara que el
+    /// fondo, la portada de 120 a 13 px del borde con su pila encima y, a su derecha, el nombre
+    /// en dos líneas como mucho y el año debajo.
+    fn artist_pick_card(&mut self, ui: &mut egui::Ui, al: &AlbumRef) {
+        let (card, resp) = ui.allocate_exact_size(vec2(PICK_CARD_W, PICK_CARD_H), Sense::click());
+        let fill = if resp.hovered() { Color32::from_rgb(20, 20, 22) } else { PICK_CARD_BG };
+        ui.painter().rect_filled(card, CornerRadius::same(8), fill);
+        let cover = Rect::from_min_size(pos2(card.min.x + 13.0, card.min.y + 18.0), vec2(PICK_COVER, PICK_COVER));
+        let url = al.cover(300).map(str::to_string);
+        let stack = url.as_deref().and_then(|u| self.images.stack(u)).unwrap_or(Color32::from_rgb(24, 25, 30));
+        ui.painter().rect_filled(Rect::from_min_max(pos2(cover.min.x + 6.0, cover.min.y - 6.0), pos2(cover.max.x - 6.0, cover.min.y - 1.0)), CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, stack);
+        self.cover_in(ui, url.as_deref(), cover, 4);
+        let tx = cover.max.x + 13.0;
+        let tw = card.max.x - 12.0 - tx;
+        let mut job = egui::text::LayoutJob::single_section(
+            al.name.clone(),
+            egui::TextFormat { font_id: theme::regular(PICK_TEXT_FONT), color: PICK_TEXT, line_height: Some(19.0), ..Default::default() },
+        );
+        job.wrap = egui::text::TextWrapping { max_width: tw, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+        let g = ui.painter().layout_job(job);
+        let rows = g.rows.len() as f32;
+        text_on_baseline(ui.painter(), pos2(tx, card.min.y + 34.0), g, PICK_TEXT);
+        let year = al.year();
+        if !year.is_empty() {
+            let g = ui.painter().layout_no_wrap(year.to_string(), theme::regular(13.0), CARD_DIM);
+            text_on_baseline(ui.painter(), pos2(tx, card.min.y + 34.0 + rows * 19.0 + 4.0), g, CARD_DIM);
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if let Some(aid) = &al.id {
+            self.hover_prefetch(&resp, &Page::Album(aid.clone()));
+        }
+        if resp.clicked() {
+            if let Some(aid) = &al.id {
+                self.actions.push(Action::Go(Page::Album(aid.clone())));
+            }
+        }
+    }
+
     /// Playlists creadas por el artista (las que Spotify muestra como "Artist playlists").
     fn artist_playlists(&mut self, ui: &mut egui::Ui, id: &str, name: &str) {
         let p = theme::palette(ui.ctx());
@@ -498,6 +544,7 @@ impl App {
                     ui.spacing_mut().item_spacing = vec2(4.0, 8.0);
                     for pl in &list {
                         let r = self.playlist_card(ui, pl);
+                        self.hover_prefetch(&r, &Page::Playlist(pl.id.clone()));
                         if r.clicked() {
                             self.playlist_meta.entry(pl.id.clone()).or_insert_with(|| pl.clone());
                             self.actions.push(Action::Go(Page::Playlist(pl.id.clone())));
@@ -541,6 +588,7 @@ impl App {
                             ui,
                             CardInfo { kind: CardKind::Artist, cover: ar.cover(300), title: &ar.name, subtitle: t("Artista"), count: None, pinned: false },
                         );
+                        self.hover_prefetch(&r, &Page::Artist(ar.id.clone()));
                         if r.clicked() {
                             self.actions.push(Action::Go(Page::Artist(ar.id.clone())));
                         }
@@ -635,6 +683,7 @@ impl App {
         }
         let g = painter.layout_no_wrap(al.year().to_string(), theme::regular(CARD_SMALL_FONT), CARD_DIM);
         text_on_baseline(painter, pos2(cover.min.x, cover.max.y + 46.0), g, CARD_DIM);
+        self.hover_prefetch(&resp, &Page::Album(aid.clone()));
         if resp.clicked() {
             self.actions.push(Action::Go(Page::Album(aid.clone())));
         }
@@ -776,7 +825,7 @@ impl App {
                             ui,
                             &format!("exp:{aid}"),
                             &tracks,
-                            RowOpts { show_cover: false, show_album: false, numbered: true, header: false, source: Source::Context(&uri2), editable_playlist: None, selectable: true, select: false, cols_w: None, },
+                            RowOpts { show_cover: false, show_album: false, numbered: true, header: false, source: Source::Context(&uri2), editable_playlist: None, selectable: true, select: false, cols_w: None, big: false },
                         );
                         self.albums.insert(aid.clone(), album);
                     }

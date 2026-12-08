@@ -46,7 +46,7 @@ use crate::config::{vol_pct_to_raw, vol_raw_to_pct, Paths, Settings};
 use crate::images::Images;
 use crate::media::Media;
 use crate::model::*;
-use crate::shell::{NativeHandles, FPS_CAP_KEY, FRAME_MS_KEY, FRAME_PHASES_KEY};
+use crate::shell::{NativeHandles, FPS_CAP_KEY, FRAME_GAP_KEY, FRAME_MS_KEY, FRAME_PHASES_KEY};
 use crate::update::{FailKind, MoveReason, Stage, UpdateInfo, UpdateResult};
 use crate::webauth::WebAuth;
 use crate::i18n::t;
@@ -64,6 +64,8 @@ pub const TOPBAR_H: f32 = 59.0;
 pub const CONTENT_PAD_LEFT: f32 = 36.0;
 pub const CONTENT_PAD_RIGHT: f32 = 49.0;
 pub const CONTENT_PAD_TOP: f32 = 22.0;
+/// Tiempo con el ratón encima de un enlace antes de precargar su página (`hover_prefetch`).
+const HOVER_PREFETCH: Duration = Duration::from_millis(120);
 /// Filo del panel en Inicio y en la página de un artista (fondo de la ventana con un borde de
 /// 1 px).
 const ARTIST_PANEL_EDGE: egui::Color32 = egui::Color32::from_gray(26);
@@ -302,6 +304,8 @@ pub struct ArtistPage {
     pub artist: Option<Artist>,
     pub top: Vec<Track>,
     pub albums: Vec<AlbumRef>,
+    /// Oyentes mensuales (bajo el nombre en la cabecera).
+    pub listeners: Option<u64>,
 }
 
 /// Lo que sonaba al cerrar: se guarda en `playback.json` y se restaura (en pausa, en el mismo
@@ -1003,6 +1007,9 @@ pub struct App {
     pub requested: HashSet<String>,
 
     pub search_query: String,
+    /// Última tecla en la caja de Buscar: pasado `SEARCH_TYPE_PAUSE` sin escribir se busca sola
+    /// (como en Spotify), sin esperar a Intro.
+    pub search_typed: Option<Instant>,
     pub search_result: Option<SearchResult>,
     pub search_loading: bool,
     /// Consulta enviada cuya respuesta se espera. Solo se acepta la de esta (no la del texto
@@ -1139,6 +1146,9 @@ pub struct App {
     video_manifests: HashMap<String, crate::video::VideoManifest>,
     /// Tarjeta de categoría bajo el ratón y desde cuándo (para precargar su página).
     browse_hover: Option<(String, Instant)>,
+    /// Enlace a una página (álbum, artista, playlist) bajo el ratón y desde cuándo: pasado
+    /// `HOVER_PREFETCH` se piden sus datos, y al pulsar la página ya está o casi.
+    link_hover: Option<(Page, Instant)>,
     /// Fallos de las páginas que se abren al pulsar algo (clave de `request_page`): mensaje,
     /// cuándo y cuántos intentos van.
     page_errors: HashMap<String, (String, Instant, u8)>,
@@ -1208,6 +1218,9 @@ pub struct App {
     pub frame_ms: f32,
     /// Últimos fotogramas (ms) para medir coste medio y máximo.
     pub frame_hist: std::collections::VecDeque<f32>,
+    /// Trabajo de cada fotograma [ui, teselado, raster] en ms (sin la espera al refresco), para
+    /// los percentiles del modo de control. Se vacía con `frame_reset`.
+    pub work_hist: Vec<[f32; 6]>,
     /// Suma de fases [ui, teselado, raster, presentación] de los fotogramas de `frame_hist`.
     pub frame_phases: [f32; 4],
     pub web_busy: bool,
@@ -1512,6 +1525,7 @@ impl App {
             recent: Vec::new(),
             requested: HashSet::new(),
             search_query: String::new(),
+            search_typed: None,
             search_result: None,
             search_loading: false,
             search_pending: None,
@@ -1594,6 +1608,7 @@ impl App {
             search_start_scroll: None,
             page_errors: HashMap::new(),
             browse_hover: None,
+            link_hover: None,
             episodes: HashMap::new(),
             video: None,
             video_tex: None,
@@ -1633,6 +1648,7 @@ impl App {
             mem_at: Instant::now() - Duration::from_secs(10),
             frame_ms: 0.0,
             frame_hist: std::collections::VecDeque::with_capacity(240),
+            work_hist: Vec::new(),
             frame_phases: [0.0; 4],
             web_busy: false,
             web_chain: None,
@@ -3222,6 +3238,49 @@ impl App {
     /// Muestra una playlist (su copia en disco si aún no está en memoria) y pide sus pistas si
     /// hace falta. Para la página, las secciones del inicio y la precarga: antes cada arranque
     /// volvía a bajar entera cada playlist abierta, precargada o del inicio aunque no cambiara.
+    /// Precarga la página a la que lleva `r` si el ratón se queda encima `HOVER_PREFETCH` (no al
+    /// cruzar una fila de tarjetas): entre que el puntero llega y se suelta el clic suelen pasar
+    /// 200-300 ms, que es lo que tarda Spotify en contestar. Pide lo mismo que la página al
+    /// abrirse (con las mismas claves de `requested`), así que abrirla después no repite nada.
+    pub fn hover_prefetch(&mut self, r: &egui::Response, page: &Page) {
+        if !r.hovered() || !matches!(page, Page::Album(_) | Page::Artist(_) | Page::Playlist(_)) {
+            return;
+        }
+        match &self.link_hover {
+            Some((p, at)) if p == page => {
+                if at.elapsed() >= HOVER_PREFETCH {
+                    self.prefetch_page(page);
+                } else {
+                    r.ctx.request_repaint_after(HOVER_PREFETCH.saturating_sub(at.elapsed()) + Duration::from_millis(5));
+                }
+            }
+            _ => self.link_hover = Some((page.clone(), Instant::now())),
+        }
+    }
+
+    fn prefetch_page(&mut self, page: &Page) {
+        if !self.signed_in() {
+            return;
+        }
+        match page {
+            Page::Album(id) => {
+                self.warm_album(id);
+                if !self.albums.contains_key(id) {
+                    self.request_once(&format!("album:{id}"), Req::Album(id.clone()));
+                }
+            }
+            Page::Artist(id) => {
+                if self.requested.insert(format!("artist:{id}")) {
+                    self.requested.insert(format!("artistmeta:{id}"));
+                    self.api.send(Req::Artist(id.clone()));
+                    self.api.send(Req::ArtistView(id.clone()));
+                }
+            }
+            Page::Playlist(id) => self.ensure_playlist(id),
+            _ => {}
+        }
+    }
+
     pub fn ensure_playlist(&mut self, id: &str) {
         self.warm_list(id);
         // Su copia se está leyendo: hasta tenerla no se sabe si sigue al día (`skip_unchanged`).
@@ -4674,6 +4733,8 @@ impl App {
                     // marcadas como pedidas (si no, se pedirían en cada fotograma); se desmarcan
                     // al reconectar (Event::Reconnected) o al iniciar sesión.
                     Req::ArtistThumbs(_) => log::info!("miniaturas de artistas: {e}"),
+                    // Solo un dato de la cabecera: sin él quedan los seguidores, sin aviso.
+                    Req::ArtistListeners(ref id) => log::info!("oyentes mensuales de {id}: {e}"),
                     // Precarga de los metadatos de una búsqueda: era por adelantado, sin aviso.
                     Req::WarmMeta(_) => log::debug!("[precarga] metadatos de la búsqueda: {e}"),
                     // El perfil propio que se pide al conectar deja su clave marcada (para que
@@ -5265,6 +5326,11 @@ impl App {
                     }
                 }
             }
+            Resp::ArtistListeners(n) => {
+                if let Req::ArtistListeners(id) = r.req {
+                    self.artists.entry(id).or_default().listeners = Some(n);
+                }
+            }
             Resp::ArtistTop(t) => {
                 if let Req::ArtistTop(id) = r.req {
                     self.artists.entry(id).or_default().top = t;
@@ -5428,6 +5494,7 @@ impl App {
                 self.status(if saved { t("Álbum guardado en tu biblioteca") } else { t("Álbum quitado de tu biblioteca") });
             }
             Resp::HomeFeed(sections) => {
+                let sections = HomeSection::carry_pinned(&self.home_feed, sections, &self.settings.home_pinned);
                 if let Ok(t) = serde_json::to_string(&sections) {
                     let path = self.home_feed_path.clone();
                     std::thread::spawn(move || {
@@ -5435,6 +5502,7 @@ impl App {
                     });
                 }
                 self.home_feed = sections;
+                self.home_cache = None;
             }
             Resp::SavedShows(list) => {
                 self.followed_shows = list.iter().map(|s| s.id.clone()).collect();
@@ -6531,6 +6599,10 @@ impl App {
             if let Some(ph) = ctx.data(|d| d.get_temp::<[f32; 4]>(egui::Id::new(FRAME_PHASES_KEY))) {
                 for k in 0..4 {
                     self.frame_phases[k] += ph[k];
+                }
+                if self.work_hist.len() < 20_000 {
+                    let [gap, present] = ctx.data(|d| d.get_temp::<[f32; 2]>(egui::Id::new(FRAME_GAP_KEY))).unwrap_or_default();
+                    self.work_hist.push([ph[0], ph[1], ph[2], gap, present, ph[3] - present]);
                 }
             }
         }
@@ -8823,7 +8895,7 @@ impl App {
         let autoplay_changed = self.settings.autoplay != self.draft.autoplay;
         let language_changed = self.settings.language != self.draft.language;
         self.draft.zoom = self.draft.zoom.clamp(0.7, 2.0);
-        self.draft.fps_cap = self.draft.fps_cap.clamp(30, 480);
+        self.draft.fps_cap = crate::config::clamp_fps(self.draft.fps_cap);
         self.draft.crossfade_secs = self.draft.crossfade_secs.clamp(crate::config::CROSSFADE_SECS_MIN, crate::config::CROSSFADE_SECS_MAX);
         // El interruptor y el deslizador ya lo aplican al instante (`set_crossfade`); esto cubre
         // el borrador cambiado por otra vía (el modo de control parchea ajustes y guarda).

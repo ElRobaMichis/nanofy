@@ -183,8 +183,10 @@ impl App {
                 pinned: false,
             },
         );
+        let page = Page::Album(id.to_string());
+        self.hover_prefetch(&r, &page);
         if r.clicked() {
-            self.actions.push(Action::Go(Page::Album(id.to_string())));
+            self.actions.push(Action::Go(page));
         }
         let id = id.to_string();
         r.context_menu(|ui| {
@@ -222,8 +224,10 @@ impl App {
                 pinned: false,
             },
         );
+        let page = Page::Artist(a.id.clone());
+        self.hover_prefetch(&r, &page);
         if r.clicked() {
-            self.actions.push(Action::Go(Page::Artist(a.id.clone())));
+            self.actions.push(Action::Go(page));
         }
         let id = a.id.clone();
         r.context_menu(|ui| {
@@ -320,6 +324,7 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         painter.line_segment([pos2(r.min.x, base + 2.0), pos2(r.max.x, base + 2.0)], egui::Stroke::new(1.0, ink.strong));
                     }
+                    self.hover_prefetch(&resp, page);
                     if resp.clicked() {
                         self.actions.push(Action::Go(page.clone()));
                     }
@@ -451,6 +456,9 @@ impl App {
             if r.hovered() && a.id.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            if let Some(id) = &a.id {
+                self.hover_prefetch(&r, &Page::Artist(id.clone()));
+            }
             if r.clicked() {
                 if let Some(id) = &a.id {
                     self.actions.push(Action::Go(Page::Artist(id.clone())));
@@ -570,7 +578,7 @@ impl App {
         let recs = self.settings.home_recs;
         let mut shown = 0;
         for sec in &sections {
-            if hidden.contains(&sec.id) || (!recs && sec.is_recommendation()) {
+            if hidden.contains(&sec.id) || (!recs && sec.is_recommendation() && !pinned.contains(&sec.id)) {
                 continue;
             }
             let cat = sec.category();
@@ -692,7 +700,9 @@ impl App {
     fn home_customize_panel(&mut self, ctx: &egui::Context, button: Rect) {
         let p = theme::palette(ctx);
         let bc = button.center();
-        let sections = self.home_sections();
+        let recs = self.settings.home_recs;
+        let pinned_now = self.settings.home_pinned.clone();
+        let sections: Vec<HomeSection> = self.home_sections().into_iter().filter(|s| recs || !s.is_recommendation() || pinned_now.contains(&s.id)).collect();
         let screen = ctx.content_rect();
         let top = bc.y + 32.0;
         let natural = CUST_FIRST_ROW + (sections.len().max(1) as f32 - 1.0) * CUST_ROW_H + 41.5 + 56.5;
@@ -982,7 +992,7 @@ impl App {
     /// Tarjeta del inicio de 171 px de ancho (referencia 9.png): las playlists con dos hojas
     /// detrás (tonos oscuros de su portada), los álbumes con una y los artistas en círculo; debajo,
     /// el título (14,75) y el subtítulo en dos líneas (12,75).
-    fn home_tile(&mut self, ui: &mut egui::Ui, shape: CardKind, cover: Option<&str>, title: &str, subtitle: &str) -> egui::Response {
+    fn home_tile(&mut self, ui: &mut egui::Ui, shape: CardKind, cover: Option<&str>, title: &str, subtitle: &str, count: Option<(u32, Color32)>) -> egui::Response {
         let p = theme::palette(ui.ctx());
         let (rect, resp) = ui.allocate_exact_size(vec2(HOME_CARD, HOME_TILE_H), Sense::click());
         if !ui.is_rect_visible(rect) {
@@ -1017,7 +1027,17 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let title_color = if p.dark { if hovered { Color32::WHITE } else { Color32::from_gray(241) } } else { p.text };
-        let g = galley_truncated(ui.painter(), title, theme::regular(HOME_CARD_TITLE_FONT), title_color, HOME_CARD);
+        // Número de canciones (Home de Figma): misma letra que el título, pegado al borde derecho
+        // de la portada; el título se recorta antes para dejarle sitio.
+        let mut title_w = HOME_CARD;
+        if let Some((n, color)) = count {
+            let color = if p.dark { color } else { p.weak };
+            let g = ui.painter().layout_no_wrap(n.to_string(), theme::regular(HOME_CARD_TITLE_FONT), color);
+            let w = g.size().x;
+            text_on_baseline(ui.painter(), pos2(cover_rect.max.x - w, cover_rect.max.y + 21.0), g, color);
+            title_w = HOME_CARD - w - 12.0;
+        }
+        let g = galley_truncated(ui.painter(), title, theme::regular(HOME_CARD_TITLE_FONT), title_color, title_w);
         text_on_baseline(ui.painter(), pos2(x, cover_rect.max.y + 21.0), g, title_color);
         if !subtitle.is_empty() {
             let sub_color = if p.dark { Color32::from_gray(133) } else { p.weak };
@@ -1032,11 +1052,38 @@ impl App {
         resp
     }
 
+    /// Canciones de una playlist del inicio y el color de su número. Homeview no lo trae: sale de
+    /// lo que ya se sabe (biblioteca, pistas cargadas, metadatos). De los mixes y radios de
+    /// Spotify (37i9…) se piden sus metadatos una vez por sesión (playlist4 por librespot, sin
+    /// gastar cuota de la Web API); su número va del color de la franja de la portada.
+    fn home_playlist_count(&mut self, item: &HomeItem) -> Option<(u32, Color32)> {
+        let id = item.id();
+        let spotify = id.starts_with(super::library::SPOTIFY_MADE);
+        let n = self
+            .lists
+            .get(id)
+            .map(|l| l.total)
+            .or_else(|| self.playlist_meta.get(id).and_then(|p| p.tracks.as_ref().map(|t| t.total)))
+            .or_else(|| self.playlists.iter().find(|p| p.id == id).and_then(|p| p.tracks.as_ref().map(|t| t.total)))
+            .filter(|&n| n > 0);
+        let Some(n) = n else {
+            if spotify {
+                self.request_once(&format!("plmeta:{id}"), Req::PlaylistMeta(id.to_string()));
+            }
+            return None;
+        };
+        let color = match item.image.as_deref() {
+            Some(u) if spotify => self.images.bottom(u).map(super::library::count_tint).unwrap_or(super::library::COUNT),
+            _ => super::library::COUNT,
+        };
+        Some((n, color))
+    }
+
     fn home_card(&mut self, ui: &mut egui::Ui, item: &HomeItem) {
         let kind = item.kind();
         if kind == "track" {
             let sub = item.subtitle.clone();
-            let r = self.home_tile(ui, CardKind::Album, item.image.as_deref(), &item.title, &sub);
+            let r = self.home_tile(ui, CardKind::Album, item.image.as_deref(), &item.title, &sub, None);
             let (uri, ctx) = (item.uri.clone(), item.context.clone());
             if r.clicked() {
                 let shuffle = self.player.shuffle;
@@ -1085,7 +1132,8 @@ impl App {
         } else {
             item.subtitle.clone()
         };
-        let r = self.home_tile(ui, card_kind, item.image.as_deref(), &item.title, &subtitle);
+        let count = if kind == "playlist" { self.home_playlist_count(item) } else { None };
+        let r = self.home_tile(ui, card_kind, item.image.as_deref(), &item.title, &subtitle, count);
         if self.control_mode {
             self.qa_rects.insert(format!("home:{}", item.title), r.rect);
         }
@@ -1117,6 +1165,7 @@ impl App {
                 ..Playlist::default()
             });
         }
+        self.hover_prefetch(&r, &page);
         if r.clicked() {
             self.actions.push(Action::Go(page.clone()));
         }
@@ -1953,6 +2002,7 @@ impl App {
                     owner => tr!("De {}", owner),
                 };
                 let r = self.list_entry(ui, pl.cover(64), CardKind::Playlist, &pl.name, &sub);
+                self.hover_prefetch(&r, &Page::Playlist(pl.id.clone()));
                 if r.clicked() {
                     self.actions.push(Action::Go(Page::Playlist(pl.id.clone())));
                 }
@@ -2223,6 +2273,7 @@ impl App {
                         selectable: true,
                         select: true,
                         cols_w: None,
+                        big: false,
                     },
                 );
                 app.rows_added_by = false;
@@ -2359,6 +2410,7 @@ impl App {
                         selectable: true,
                         select: true,
                         cols_w: None,
+                        big: false,
                     },
                 );
                 if filtered.is_empty() && !all.is_empty() {

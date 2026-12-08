@@ -197,7 +197,7 @@ pub struct Settings {
     pub sidebar_visible: bool,
     /// Volumen 0..=100 (se guarda al salir).
     pub volume: u8,
-    /// Límite de fotogramas por segundo durante animaciones.
+    /// Límite de fotogramas por segundo durante animaciones; 0 = el del monitor.
     pub fps_cap: u32,
     /// Teclas multimedia e integración con el sistema (SMTC / MPRIS / Now Playing).
     pub media_keys: bool,
@@ -281,7 +281,8 @@ impl Default for Settings {
             zoom: 1.0,
             sidebar_visible: true,
             volume: 60,
-            fps_cap: 144,
+            // 0 = automático: la frecuencia del monitor en el que está la ventana.
+            fps_cap: 0,
             media_keys: true,
             lyrics_open: false,
             // Client ID incluido al compilar (variable NANOFY_CLIENT_ID), para repartir Nanofy
@@ -360,7 +361,7 @@ impl Settings {
         }
         settings.migrate();
         settings.zoom = settings.zoom.clamp(0.7, 2.0);
-        settings.fps_cap = settings.fps_cap.clamp(30, 480);
+        settings.fps_cap = crate::config::clamp_fps(settings.fps_cap);
         settings.crossfade_secs = settings.crossfade_secs.clamp(CROSSFADE_SECS_MIN, CROSSFADE_SECS_MAX);
         // Guardamos siempre para que el archivo exista y el device_id quede fijo.
         if !keep_file {
@@ -552,6 +553,15 @@ fn random_hex() -> String {
     }
     out.truncate(40);
     out
+}
+
+/// Límite de fotogramas válido: 0 (automático, el del monitor) o entre 30 y 480.
+pub fn clamp_fps(fps: u32) -> u32 {
+    if fps == 0 {
+        0
+    } else {
+        fps.clamp(30, 480)
+    }
 }
 
 #[cfg(test)]

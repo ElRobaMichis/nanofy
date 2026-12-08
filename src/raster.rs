@@ -200,58 +200,109 @@ impl Raster {
         } else {
             1
         };
+        let prepared = self.prepare(w, h, ppp, primitives);
         if threads == 1 {
             if let Some(c) = clear {
                 buf.fill(c);
             }
-            self.paint_rows(buf, w, 0, h, ppp, primitives);
+            self.paint_rows(buf, w, 0, h, ppp, &prepared, None);
             return;
         }
         let rows = h.div_ceil(threads * 3).max(8);
-        let bands: std::sync::Mutex<Vec<(usize, &mut [u32])>> = std::sync::Mutex::new(
-            buf.chunks_mut(rows * w).enumerate().map(|(i, b)| (i * rows, b)).rev().collect(),
+        // Cada triángulo se apunta una sola vez en las bandas que toca (en orden): antes cada
+        // banda recorría y preparaba todos los triángulos de la ventana para descartar casi todos.
+        let mut bins: Vec<Vec<(u32, u32)>> = vec![Vec::new(); h.div_ceil(rows)];
+        for (pi, prep) in prepared.iter().enumerate() {
+            let Some(prep) = prep else { continue };
+            let m = prep.mesh;
+            for (ti, tri) in m.indices.as_chunks::<3>().0.iter().enumerate() {
+                let ys = [m.vertices[tri[0] as usize].pos.y, m.vertices[tri[1] as usize].pos.y, m.vertices[tri[2] as usize].pos.y];
+                let ymin = ((ys[0].min(ys[1]).min(ys[2]) * ppp).floor() as i32).max(prep.clip.y0);
+                let ymax = ((ys[0].max(ys[1]).max(ys[2]) * ppp).ceil() as i32).min(prep.clip.y1);
+                if ymin >= ymax {
+                    continue;
+                }
+                for bin in &mut bins[ymin as usize / rows..=(ymax as usize - 1) / rows] {
+                    bin.push((pi as u32, ti as u32 * 3));
+                }
+            }
+        }
+        let bands: std::sync::Mutex<Vec<Band>> = std::sync::Mutex::new(
+            buf.chunks_mut(rows * w).zip(&bins).enumerate().map(|(i, (b, bin))| (i * rows, b, bin.as_slice())).rev().collect(),
         );
+        let prepared = &prepared;
         std::thread::scope(|s| {
             for _ in 0..threads {
                 let bands = &bands;
                 s.spawn(move || loop {
-                    let Some((y0, band)) = bands.lock().unwrap().pop() else { break };
+                    let Some((y0, band, bin)) = bands.lock().unwrap().pop() else { break };
                     let y1 = y0 + band.len() / w;
                     if let Some(c) = clear {
                         band.fill(c);
                     }
-                    self.paint_rows(band, w, y0, y1, ppp, primitives);
+                    self.paint_rows(band, w, y0, y1, ppp, prepared, Some(bin));
                 });
             }
         });
     }
 
+    /// Lo que cada primitiva necesita para pintarse, calculado una vez por tramo y no por banda:
+    /// su recorte en píxeles de la ventana, su textura y si se muestrea sin filtrar.
+    fn prepare<'a>(&'a self, w: usize, h: usize, ppp: f32, primitives: &'a [ClippedPrimitive]) -> Vec<Option<Prepared<'a>>> {
+        primitives
+            .iter()
+            .map(|p| {
+                let Primitive::Mesh(mesh) = &p.primitive else { return None };
+                let clip = Clip {
+                    x0: ((p.clip_rect.min.x * ppp).floor().max(0.0)) as i32,
+                    y0: ((p.clip_rect.min.y * ppp).floor().max(0.0)) as i32,
+                    x1: ((p.clip_rect.max.x * ppp).ceil()).min(w as f32) as i32,
+                    y1: ((p.clip_rect.max.y * ppp).ceil()).min(h as f32) as i32,
+                };
+                if clip.x0 >= clip.x1 || clip.y0 >= clip.y1 {
+                    return None;
+                }
+                let tex = self.textures.get(&mesh.texture_id)?;
+                // Vecino más cercano para el atlas de fuentes (alineado a píxel) y para imágenes
+                // dibujadas a su tamaño natural; bilineal solo cuando hay escalado real.
+                let is_font = mesh.texture_id == TextureId::Managed(0) || is_one_to_one(mesh, tex, ppp);
+                Some(Prepared { mesh, tex, is_font, clip })
+            })
+            .collect()
+    }
+
     /// Pinta las primitivas en las filas [y0, y1) de la ventana; `band` empieza en la fila y0.
-    fn paint_rows(&self, band: &mut [u32], w: usize, y0: usize, y1: usize, ppp: f32, primitives: &[ClippedPrimitive]) {
-        for p in primitives {
-            let Primitive::Mesh(mesh) = &p.primitive else {
-                continue;
-            };
-            let clip = Clip {
-                x0: ((p.clip_rect.min.x * ppp).floor().max(0.0)) as i32,
-                y0: ((p.clip_rect.min.y * ppp).floor().max(y0 as f32)) as i32,
-                x1: ((p.clip_rect.max.x * ppp).ceil()).min(w as f32) as i32,
-                y1: ((p.clip_rect.max.y * ppp).ceil()).min(y1 as f32) as i32,
-            };
-            if clip.x0 >= clip.x1 || clip.y0 >= clip.y1 {
-                continue;
+    /// Con `bin`, solo esos triángulos (primitiva, primer índice), que son los que tocan la banda.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_rows(&self, band: &mut [u32], w: usize, y0: usize, y1: usize, ppp: f32, prepared: &[Option<Prepared>], bin: Option<&[(u32, u32)]>) {
+        let band_clip = |c: &Clip| Clip { x0: c.x0, y0: c.y0.max(y0 as i32), x1: c.x1, y1: c.y1.min(y1 as i32) };
+        let draw = |band: &mut [u32], p: &Prepared, clip: &Clip, i: usize| {
+            let m = p.mesh;
+            let (v0, v1, v2) = (&m.vertices[m.indices[i] as usize], &m.vertices[m.indices[i + 1] as usize], &m.vertices[m.indices[i + 2] as usize]);
+            triangle(band, w, y0 as i32, clip, p.tex, p.is_font, v0, v1, v2, ppp);
+        };
+        match bin {
+            Some(bin) => {
+                let mut last = (u32::MAX, None::<Clip>);
+                for &(pi, i) in bin {
+                    let Some(p) = &prepared[pi as usize] else { continue };
+                    if last.0 != pi {
+                        last = (pi, Some(band_clip(&p.clip)));
+                    }
+                    let clip = last.1.as_ref().unwrap();
+                    draw(band, p, clip, i as usize);
+                }
             }
-            let Some(tex) = self.textures.get(&mesh.texture_id) else {
-                continue;
-            };
-            // Vecino más cercano para el atlas de fuentes (alineado a píxel) y para imágenes
-            // dibujadas a su tamaño natural; bilineal solo cuando hay escalado real.
-            let is_font = mesh.texture_id == TextureId::Managed(0) || is_one_to_one(mesh, tex, ppp);
-            for tri in mesh.indices.chunks_exact(3) {
-                let v0 = &mesh.vertices[tri[0] as usize];
-                let v1 = &mesh.vertices[tri[1] as usize];
-                let v2 = &mesh.vertices[tri[2] as usize];
-                triangle(band, w, y0 as i32, &clip, tex, is_font, v0, v1, v2, ppp);
+            None => {
+                for p in prepared.iter().flatten() {
+                    let clip = band_clip(&p.clip);
+                    if clip.y0 >= clip.y1 {
+                        continue;
+                    }
+                    for i in (0..p.mesh.indices.len() / 3 * 3).step_by(3) {
+                        draw(band, p, &clip, i);
+                    }
+                }
             }
         }
     }
@@ -465,6 +516,17 @@ fn is_one_to_one(mesh: &egui::epaint::Mesh, tex: &Texture, ppp: f32) -> bool {
     let tex_w = (u1 - u0) * tex.w as f32;
     let tex_h = (v1 - v0) * tex.h as f32;
     (px_w - tex_w).abs() <= 0.75 && (px_h - tex_h).abs() <= 0.75
+}
+
+/// Una banda horizontal del búfer por pintar: su primera fila, sus píxeles y sus triángulos.
+type Band<'a> = (usize, &'a mut [u32], &'a [(u32, u32)]);
+
+struct Prepared<'a> {
+    mesh: &'a egui::epaint::Mesh,
+    tex: &'a Texture,
+    is_font: bool,
+    /// Recorte en píxeles de toda la ventana (cada banda lo estrecha a sus filas).
+    clip: Clip,
 }
 
 struct Clip {
@@ -690,6 +752,21 @@ fn triangle(
                             tx = (tx + 1).min(tex.w - 1);
                         }
                     }
+                } else if let (true, true, Pixels::Alpha(p)) = (const_color && is_font, dv.abs() < 1e-6, &tex.px) {
+                    // Texto: atlas de cobertura muestreado sin filtrar en una sola fila y color
+                    // constante. Mismo resultado que `modulate(nearest)`, en enteros y sin
+                    // recalcular la fila ni el tipo de textura en cada píxel.
+                    let ty = ((v * tex.h as f32) as isize).clamp(0, tex.h as isize - 1) as usize;
+                    let row_a = &p[ty * tex.w..(ty + 1) * tex.w];
+                    let c = v0.color.to_array().map(|x| x as u32);
+                    let max_x = tex.w as isize - 1;
+                    for dst in span {
+                        let a = row_a[((u * tex.w as f32) as isize).clamp(0, max_x) as usize] as u32;
+                        u += du;
+                        if a != 0 {
+                            blend(dst, c.map(|k| ((k * a + 127) / 255) as u8));
+                        }
+                    }
                 } else if white {
                     // Imagen sin tinte: texel directo.
                     for dst in span {
@@ -724,6 +801,103 @@ fn triangle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un fotograma de egui parecido al de la app: barra lateral, tabla larga de canciones con
+    /// texto, rectángulos redondeados, degradados y portadas escaladas.
+    fn bench_frame(w: usize, h: usize, ppp: f32) -> (Raster, Vec<ClippedPrimitive>) {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(w as f32 / ppp, h as f32 / ppp);
+        let mut raster = Raster::default();
+        let cover = std::cell::RefCell::new(None::<egui::TextureHandle>);
+        let mut prims = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                viewports: std::iter::once((
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() },
+                ))
+                .collect(),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                let tex = cover
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        let px: Vec<Color32> =
+                            (0..256 * 256).map(|i| Color32::from_rgb((i % 256) as u8, (i / 256) as u8, 128)).collect();
+                        ctx.load_texture("cover", egui::ColorImage::new([256, 256], px), Default::default())
+                    })
+                    .clone();
+                egui::Panel::left("side").exact_size(280.0).show(ui, |ui| {
+                    for i in 0..40 {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(40.0, 40.0)).corner_radius(4.0));
+                            ui.label(format!("Playlist número {i} · Una lista de canciones"));
+                        });
+                    }
+                });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let r = ui.max_rect();
+                    let mut mesh = egui::Mesh::default();
+                    mesh.colored_vertex(r.left_top(), Color32::from_rgb(80, 30, 120));
+                    mesh.colored_vertex(r.right_top(), Color32::from_rgb(80, 30, 120));
+                    mesh.colored_vertex(r.left_bottom(), Color32::from_rgb(18, 18, 18));
+                    mesh.colored_vertex(r.right_bottom(), Color32::from_rgb(18, 18, 18));
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(1, 2, 3);
+                    ui.painter().add(mesh);
+                    ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(232.0, 232.0)).corner_radius(8.0));
+                    for i in 0..60 {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 4.0, Color32::from_white_alpha(if i % 2 == 0 { 10 } else { 4 }));
+                            let p = ui.painter();
+                            p.text(rect.left_center(), egui::Align2::LEFT_CENTER, format!("{} Canción con un título largo", i + 1), egui::FontId::proportional(14.0), Color32::WHITE);
+                            p.text(rect.center(), egui::Align2::LEFT_CENTER, "Artista, Otro artista — Álbum", egui::FontId::proportional(13.0), Color32::from_gray(170));
+                            p.text(rect.right_center(), egui::Align2::RIGHT_CENTER, "3:42", egui::FontId::proportional(13.0), Color32::from_gray(170));
+                        });
+                    }
+                });
+            });
+            raster.update_textures(&out.textures_delta);
+            prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+        }
+        (raster, prims)
+    }
+
+    /// Mide el rasterizado de un fotograma a 2560×1440 (`cargo test --profile fast-release --bin
+    /// nanofy raster::tests::bench -- --ignored --nocapture`). Con `RASTER_DUMP=ruta` guarda el
+    /// fotograma para comparar el resultado antes y después de un cambio.
+    #[test]
+    #[ignore]
+    fn bench_paint() {
+        let (w, h, ppp) = (2560usize, 1440usize, 1.5f32);
+        let (raster, prims) = bench_frame(w, h, ppp);
+        let tris: usize = prims.iter().map(|p| if let Primitive::Mesh(m) = &p.primitive { m.indices.len() / 3 } else { 0 }).sum();
+        let mut buf = vec![0u32; w * h];
+        for _ in 0..10 {
+            raster.paint(&mut buf, w, h, ppp, &prims, Color32::from_gray(18));
+        }
+        let n = 200;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            raster.paint(&mut buf, w, h, ppp, &prims, Color32::from_gray(18));
+        }
+        let per = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        println!("raster {w}x{h}: {} primitivas, {tris} triángulos, {per:.3} ms/fotograma", prims.len());
+        let t0 = std::time::Instant::now();
+        let mut acc = 0u64;
+        for _ in 0..n {
+            acc ^= crate::shell::frame_signature(&prims, w as u32, h as u32, ppp, Color32::from_gray(18));
+        }
+        println!("firma del fotograma: {:.3} ms ({acc:x})", t0.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        if let Ok(path) = std::env::var("RASTER_DUMP") {
+            let bytes: Vec<u8> = buf.iter().flat_map(|p| p.to_le_bytes()).collect();
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
 
     /// El desenfoque deja igual un fondo liso, suaviza un borde (también en vertical, por toda la
     /// altura del panel) y no toca nada fuera del rectángulo.

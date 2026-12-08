@@ -27,16 +27,25 @@ pub const FPS_CAP_KEY: &str = "nanofy_fps_cap";
 pub const FRAME_MS_KEY: &str = "nanofy_frame_ms";
 /// [ui, teselado, rasterizado, presentación] del último fotograma, en ms.
 pub const FRAME_PHASES_KEY: &str = "nanofy_frame_phases";
-/// Fotogramas por segundo para animaciones cuando el usuario no está interactuando.
-const IDLE_FPS: u32 = 24;
+/// Ms entre el comienzo de este fotograma y el del anterior (para medir el ritmo).
+pub const FRAME_GAP_KEY: &str = "nanofy_frame_gap";
+static LAST_FRAME_START: Mutex<Option<Instant>> = Mutex::new(None);
+/// Fotogramas por segundo para animaciones de fondo largas (spinners) cuando hace rato que el
+/// usuario no toca nada. Las animaciones normales (transiciones, desplazamiento suave, hover) van
+/// a la frecuencia del monitor: ver `INTERACTIVE_WINDOW`.
+const IDLE_FPS: u32 = 30;
+/// Lo que tarda presentar cuando Windows lo hizo esperar al refresco (sin espera, ~0,4 ms).
+const PRESENT_BLOCKED_MS: f32 = 2.0;
 /// Hasta cuándo (segundos de `RawInput::time`) hay una animación que debe verse fluida aunque no
-/// se esté tocando nada (el desplazamiento de la letra al cambiar de renglón): mientras tanto, hasta
-/// `SMOOTH_FPS` en vez de `IDLE_FPS`. El intervalo se cuenta desde el final de cada fotograma, así
-/// que con ~5 ms de trabajo por fotograma salen unos 60 por segundo.
+/// se esté tocando nada (el desplazamiento de la letra al cambiar de renglón): mientras tanto, a la
+/// frecuencia completa (la del monitor) en vez de `IDLE_FPS`.
 pub const ANIM_UNTIL_KEY: &str = "nanofy_anim_until";
-const SMOOTH_FPS: u32 = 90;
-/// Tiempo tras la última entrada durante el que se aplica el límite alto de fps.
-const INTERACTIVE_WINDOW: Duration = Duration::from_millis(400);
+/// Tiempo tras la última entrada durante el que las animaciones van a la frecuencia completa.
+/// Con 400 ms, una transición o el desplazamiento con inercia que duraban algo más acababan a
+/// 24 fps y se veían a saltos.
+const INTERACTIVE_WINDOW: Duration = Duration::from_millis(1500);
+/// Frecuencia supuesta si el sistema no dice la del monitor.
+const FALLBACK_HZ: u32 = 60;
 
 pub trait UiApp {
     fn ui(&mut self, ui: &mut egui::Ui);
@@ -48,6 +57,45 @@ pub trait UiApp {
     fn take_window_request(&mut self) -> Option<WindowRequest> {
         None
     }
+}
+
+/// Captura pedida por el modo de control (`screenshot`): el próximo fotograma rasterizado se guarda
+/// en PNG en esta ruta. Sale de nuestro propio búfer, así que funciona con la ventana tapada por
+/// otras (no con ella minimizada: entonces no se pinta nada).
+static SCREENSHOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+pub fn request_screenshot(path: std::path::PathBuf) {
+    if let Ok(mut s) = SCREENSHOT.lock() {
+        *s = Some(path);
+    }
+}
+
+fn screenshot_pending() -> bool {
+    SCREENSHOT.lock().map(|s| s.is_some()).unwrap_or(false)
+}
+
+/// Eventos sintéticos del modo de control (`scroll_bench`): uno por fotograma, como los mandaría
+/// winit, para medir el scroll de verdad (los clics y la rueda que manda Windows a otra ventana no
+/// llegan a egui).
+static INJECT: Mutex<std::collections::VecDeque<Vec<egui::Event>>> = Mutex::new(std::collections::VecDeque::new());
+
+pub fn inject_events(frames: impl IntoIterator<Item = Vec<egui::Event>>) {
+    if let Ok(mut q) = INJECT.lock() {
+        q.extend(frames);
+    }
+}
+
+fn take_injected() -> Option<Vec<egui::Event>> {
+    INJECT.lock().ok().and_then(|mut q| q.pop_front())
+}
+
+/// Guarda `pixels` (0x00RRGGBB, como el búfer de softbuffer) en PNG, en otro hilo.
+fn save_screenshot(path: std::path::PathBuf, pixels: &[u32], w: u32, h: u32) {
+    let rgb: Vec<u8> = pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+    std::thread::spawn(move || match image::RgbImage::from_raw(w, h, rgb).map(|img| img.save(&path)) {
+        Some(Ok(())) => log::info!("[control] captura en {}", path.display()),
+        other => log::warn!("[control] no se pudo guardar la captura en {}: {other:?}", path.display()),
+    });
 }
 
 /// Lo que la app pide a la ventana y debe cumplirse aunque esté minimizada (ver
@@ -173,6 +221,104 @@ struct Shell<A: UiApp> {
     next_repaint: Option<Instant>,
     exited: bool,
     frames: u64,
+    /// Frecuencia de refresco del monitor en el que está la ventana (Hz; 0 si no se sabe).
+    monitor_hz: u32,
+    /// El último fotograma esperó al refresco del monitor (DwmFlush): el siguiente puede
+    /// empezar enseguida, el ritmo lo marca el monitor y no un temporizador.
+    vsynced: bool,
+    /// Firma del último fotograma presentado (primitivas, tamaño, escala y fondo). Si el
+    /// siguiente sale igual, no se rasteriza ni se presenta: la ventana ya lo muestra.
+    /// `None` obliga a pintar (cambio de tamaño, de escala, ventana que vuelve a verse...).
+    last_sig: Option<u64>,
+    /// Último fotograma presentado de verdad: como seguro, nunca se pasa más de `MAX_SKIP` sin
+    /// presentar aunque todo siga igual (por si el sistema perdió el contenido sin avisar).
+    last_present: Instant,
+    /// El repintado lo pidió la propia app (temporizador o entrada); si no, lo pidió el sistema y
+    /// hay que presentar aunque nada haya cambiado.
+    self_requested: bool,
+}
+
+/// Lo más que se deja sin presentar una ventana cuyo contenido no cambia.
+const MAX_SKIP: Duration = Duration::from_millis(500);
+
+/// Firma rápida (no criptográfica) de lo que se va a pintar: vértices, índices, recortes y
+/// texturas de cada malla, y los callbacks de desenfoque. Cuesta una fracción de lo que cuesta
+/// rasterizar y presentar la ventana entera.
+pub(crate) fn frame_signature(primitives: &[egui::ClippedPrimitive], w: u32, h: u32, ppp: f32, clear: egui::Color32) -> u64 {
+    struct Fx(u64);
+    impl Fx {
+        #[inline]
+        fn add(&mut self, x: u64) {
+            self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+        #[inline]
+        fn rect(&mut self, r: egui::Rect) {
+            self.add(((r.min.x.to_bits() as u64) << 32) | r.min.y.to_bits() as u64);
+            self.add(((r.max.x.to_bits() as u64) << 32) | r.max.y.to_bits() as u64);
+        }
+    }
+    let mut fx = Fx(0);
+    fx.add(((w as u64) << 32) | h as u64);
+    fx.add(((ppp.to_bits() as u64) << 32) | u32::from_ne_bytes(clear.to_array()) as u64);
+    for p in primitives {
+        fx.rect(p.clip_rect);
+        match &p.primitive {
+            egui::epaint::Primitive::Mesh(m) => {
+                fx.add(match m.texture_id {
+                    egui::TextureId::Managed(id) => id << 1,
+                    egui::TextureId::User(id) => (id << 1) | 1,
+                });
+                fx.add(m.vertices.len() as u64);
+                for v in &m.vertices {
+                    fx.add(((v.pos.x.to_bits() as u64) << 32) | v.pos.y.to_bits() as u64);
+                    fx.add(((v.uv.x.to_bits() as u64) << 32) | v.uv.y.to_bits() as u64);
+                    fx.add(u32::from_ne_bytes(v.color.to_array()) as u64);
+                }
+                fx.add(m.indices.len() as u64);
+                for pair in m.indices.chunks(2) {
+                    fx.add(((pair[0] as u64) << 32) | pair.get(1).copied().unwrap_or(u32::MAX) as u64);
+                }
+            }
+            egui::epaint::Primitive::Callback(cb) => {
+                fx.rect(cb.rect);
+                if let Some(b) = cb.callback.downcast_ref::<crate::raster::BackdropBlur>() {
+                    fx.add(((b.sigma.to_bits() as u64) << 32) | b.corner.to_bits() as u64);
+                } else {
+                    // Un callback desconocido: no se puede saber si cambió, se pinta siempre.
+                    return rand_salt();
+                }
+            }
+        }
+    }
+    fx.0
+}
+
+/// Frecuencia de refresco del monitor de la ventana, en Hz (0 si el sistema no la da).
+fn refresh_hz(window: &Window) -> u32 {
+    window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz())
+        .map_or(0, |mhz| (mhz + 500) / 1000)
+}
+
+/// Espera al siguiente refresco del compositor (DWM). `false` si no se pudo (sin composición).
+#[cfg(windows)]
+fn wait_vblank() -> bool {
+    // SAFETY: DwmFlush no recibe punteros; solo bloquea hasta la próxima composición.
+    unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok()
+}
+
+/// Fuera de Windows no hay una espera equivalente sin GPU: el ritmo lo marca el temporizador.
+#[cfg(not(windows))]
+fn wait_vblank() -> bool {
+    false
+}
+
+/// Un valor distinto en cada llamada (para firmas que nunca deben coincidir).
+fn rand_salt() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(1);
+    N.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
 }
 
 pub fn run<A: UiApp + 'static>(
@@ -213,6 +359,11 @@ pub fn run<A: UiApp + 'static>(
         next_repaint: None,
         exited: false,
         frames: 0,
+        monitor_hz: 0,
+        vsynced: false,
+        last_sig: None,
+        last_present: Instant::now(),
+        self_requested: false,
     };
     event_loop.run_app(&mut shell)?;
     Ok(())
@@ -237,6 +388,8 @@ impl<A: UiApp> Shell<A> {
         attrs = attrs.with_visible(false);
         let window = Arc::new(el.create_window(attrs).expect("no se pudo crear la ventana"));
         crate::tmark("ventana win32");
+        self.monitor_hz = refresh_hz(&window);
+        log::info!("[ventana] monitor a {} Hz", self.monitor_hz);
 
         let sb_context =
             softbuffer::Context::new(window.clone()).expect("no se pudo crear el contexto de dibujo");
@@ -304,20 +457,48 @@ impl<A: UiApp> Shell<A> {
         terminate_process();
     }
 
-    /// Límite de fps vigente: el configurado si hay interacción reciente, si no `IDLE_FPS`.
+    /// Fotogramas por segundo a los que puede ir la ventana: los del monitor, o el límite
+    /// configurado si es menor (no sirve de nada pintar más rápido de lo que el monitor enseña).
+    fn full_fps(&self) -> u32 {
+        let setting = self.ctx.data(|d| d.get_temp::<u32>(egui::Id::new(FPS_CAP_KEY))).unwrap_or(0);
+        let monitor = if self.monitor_hz > 0 { self.monitor_hz } else { FALLBACK_HZ };
+        match setting {
+            0 => monitor,
+            s => s.clamp(30, 480).min(monitor.max(30)),
+        }
+    }
+
+    /// Límite de fps vigente: el completo si hay interacción reciente o una animación que debe
+    /// verse fluida (la letra), si no `IDLE_FPS`.
     fn effective_fps(&self) -> u32 {
-        let cap = self
-            .ctx
-            .data(|d| d.get_temp::<u32>(egui::Id::new(FPS_CAP_KEY)))
-            .unwrap_or(144)
-            .clamp(30, 480);
+        let full = self.full_fps();
         let anim_until = self.ctx.data(|d| d.get_temp::<f64>(egui::Id::new(ANIM_UNTIL_KEY))).unwrap_or(0.0);
-        if self.last_input.elapsed() < INTERACTIVE_WINDOW {
-            cap
-        } else if anim_until > self.start.elapsed().as_secs_f64() {
-            SMOOTH_FPS.min(cap)
+        if self.last_input.elapsed() < INTERACTIVE_WINDOW || anim_until > self.start.elapsed().as_secs_f64() {
+            full
         } else {
-            IDLE_FPS.min(cap)
+            IDLE_FPS.min(full)
+        }
+    }
+
+    /// Intervalo mínimo entre el comienzo de dos fotogramas. Si el último esperó al refresco
+    /// del monitor, medio periodo basta: la espera ya marcó el ritmo y un temporizador encima
+    /// solo haría que de vez en cuando se saltara un refresco (tirones).
+    fn min_interval(&self) -> Duration {
+        let period = Duration::from_secs_f64(1.0 / self.effective_fps() as f64);
+        if self.vsynced {
+            period / 2
+        } else {
+            period
+        }
+    }
+
+    /// Repintado pedido por la entrada o por egui: enseguida si ya toca, si no a su hora.
+    fn request_paced(&mut self, window: &Window, when: Instant) {
+        let when = when.max(self.last_paint + self.min_interval());
+        if when <= Instant::now() {
+            window.request_redraw();
+        } else {
+            self.schedule(when);
         }
     }
 
@@ -355,11 +536,20 @@ impl<A: UiApp> Shell<A> {
             return;
         }
         let t0 = Instant::now();
+        let self_requested = self.self_requested;
+        let mut vsynced = false;
 
         egui_winit::update_viewport_info(&mut self.info, &self.ctx, &window, false);
         let mut raw_input = state.take_egui_input(&window);
         raw_input.time = Some(self.start.elapsed().as_secs_f64());
         raw_input.viewports = std::iter::once((ViewportId::ROOT, self.info.clone())).collect();
+        let injected = take_injected();
+        if let Some(ev) = injected.as_ref() {
+            raw_input.events.extend(ev.iter().cloned());
+            // Cuenta como entrada del usuario: el ritmo pasa al de la pantalla igual que con la
+            // rueda de verdad.
+            self.last_input = Instant::now();
+        }
 
         let mut full = self.ctx.run_ui(raw_input, |ui| app.ui(ui));
         let t_ui = t0.elapsed().as_secs_f32() * 1000.0;
@@ -375,6 +565,11 @@ impl<A: UiApp> Shell<A> {
         let mut repaint_delay = Duration::MAX;
         if let Some(vo) = full.viewport_output.get(&ViewportId::ROOT) {
             repaint_delay = vo.repaint_delay;
+        }
+        if injected.is_some() && INJECT.lock().map(|q| !q.is_empty()).unwrap_or(false) {
+            repaint_delay = Duration::ZERO;
+        }
+        if let Some(vo) = full.viewport_output.get(&ViewportId::ROOT) {
             egui_winit::process_viewport_commands(
                 &self.ctx,
                 &mut self.info,
@@ -396,6 +591,7 @@ impl<A: UiApp> Shell<A> {
         let primitives = self.ctx.tessellate(full.shapes, ppp);
         let t_tess = t0.elapsed().as_secs_f32() * 1000.0;
         let mut t_raster = t_tess;
+        let mut present_ms = 0.0f32;
 
         let size = window.inner_size();
         let now = std::time::Instant::now();
@@ -425,9 +621,20 @@ impl<A: UiApp> Shell<A> {
                     }
                 }
             }
-            if self.surface_size == (size.width, size.height) {
+            let clear = self.ctx.global_style().visuals.panel_fill;
+            // Fotograma igual al que ya está en pantalla (el ratón se movió sin tocar nada, un
+            // sondeo sin cambios...): no se rasteriza ni se presenta. Solo si el repintado lo pidió
+            // la app, no hay texturas nuevas y no ha pasado demasiado desde el último.
+            let sig = frame_signature(&primitives, size.width, size.height, ppp, clear);
+            let unchanged = self_requested
+                && !screenshot_pending()
+                && full.textures_delta.set.is_empty()
+                && self.last_sig == Some(sig)
+                && self.last_present.elapsed() < MAX_SKIP;
+            if unchanged {
+                t_raster = t0.elapsed().as_secs_f32() * 1000.0;
+            } else if self.surface_size == (size.width, size.height) {
                 if let Ok(mut buffer) = surface.buffer_mut() {
-                    let clear = self.ctx.global_style().visuals.panel_fill;
                     self.raster.paint(
                         &mut buffer,
                         size.width as usize,
@@ -437,7 +644,21 @@ impl<A: UiApp> Shell<A> {
                         clear,
                     );
                     t_raster = t0.elapsed().as_secs_f32() * 1000.0;
-                    let _ = buffer.present();
+                    if let Some(path) = SCREENSHOT.lock().ok().and_then(|mut s| s.take()) {
+                        save_screenshot(path, &buffer, size.width, size.height);
+                    }
+                    let tp = Instant::now();
+                    self.last_sig = buffer.present().is_ok().then_some(sig);
+                    present_ms = tp.elapsed().as_secs_f32() * 1000.0;
+                    self.last_present = Instant::now();
+                    // Mientras se anima a la frecuencia del monitor, se espera a su refresco
+                    // tras presentar: cada fotograma cae en un refresco distinto y a intervalos
+                    // iguales, sin repetidos ni saltados (lo que se nota como tirones aunque la
+                    // media de fps sea alta). Si presentar ya se bloqueó (Windows no había
+                    // recogido el fotograma anterior y esperó a su refresco), ya estamos en el
+                    // refresco: esperar otro con DwmFlush perdía uno entero (14 ms en vez de 7).
+                    let at_rate = self.monitor_hz > 0 && self.effective_fps() + 2 >= self.monitor_hz;
+                    vsynced = at_rate && (present_ms >= PRESENT_BLOCKED_MS || wait_vblank());
                 }
             }
         }
@@ -464,13 +685,18 @@ impl<A: UiApp> Shell<A> {
         self.ctx.data_mut(|d| {
             d.insert_temp(egui::Id::new(FRAME_MS_KEY), frame_ms);
             d.insert_temp(egui::Id::new(FRAME_PHASES_KEY), [t_ui, t_tess - t_ui, t_raster - t_tess, frame_ms - t_raster]);
+            let gap = LAST_FRAME_START.lock().ok().and_then(|mut l| l.replace(t0)).map(|p| (t0 - p).as_secs_f32() * 1000.0);
+            d.insert_temp(egui::Id::new(FRAME_GAP_KEY), [gap.unwrap_or(0.0), present_ms]);
         });
-        self.last_paint = Instant::now();
+        // El ritmo se cuenta desde el comienzo del fotograma: contado desde el final, con 144
+        // fps (6,9 ms) y 5 ms de trabajo salían ~84 fps de verdad. Tras esperar al refresco del
+        // monitor, desde ahí (la espera es parte del periodo).
+        self.vsynced = vsynced;
+        self.last_paint = if vsynced { Instant::now() - Duration::from_secs_f64(0.5 / self.effective_fps() as f64) } else { t0 };
 
         // Siguiente repintado, respetando el límite de FPS durante animaciones.
-        let min_interval = Duration::from_secs_f64(1.0 / self.effective_fps() as f64);
         if repaint_delay < Duration::from_secs(3600) {
-            let when = (self.last_paint + repaint_delay).max(self.last_paint + min_interval);
+            let when = (Instant::now() + repaint_delay).max(self.last_paint + self.min_interval());
             self.schedule(when);
         }
     }
@@ -496,15 +722,9 @@ impl<A: UiApp> ApplicationHandler<UserEvent> for Shell<A> {
     fn user_event(&mut self, _el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Repaint { when } => {
-                let earliest =
-                    self.last_paint + Duration::from_secs_f64(1.0 / self.effective_fps() as f64);
-                let when = when.max(earliest);
-                if when <= Instant::now() {
-                    if let Some(w) = &self.window {
-                        w.request_redraw();
-                    }
-                } else {
-                    self.schedule(when);
+                if let Some(w) = self.window.clone() {
+                    self.self_requested = true;
+                    self.request_paced(&w, when);
                 }
             }
             UserEvent::Ping => {}
@@ -533,17 +753,34 @@ impl<A: UiApp> ApplicationHandler<UserEvent> for Shell<A> {
             }
             WindowEvent::RedrawRequested => {
                 self.paint(el);
+                self.self_requested = false;
                 return;
             }
             WindowEvent::Resized(_) => {
+                self.last_sig = None;
                 window.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Occluded(_) | WindowEvent::ThemeChanged(_) => {
+                self.last_sig = None;
+                self.monitor_hz = refresh_hz(&window);
+            }
+            WindowEvent::Moved(_) => {
+                // Puede haber pasado a otro monitor, con otra frecuencia.
+                let hz = refresh_hz(&window);
+                if hz != self.monitor_hz {
+                    log::info!("[ventana] monitor a {hz} Hz");
+                    self.monitor_hz = hz;
+                }
             }
             _ => {}
         }
         if let Some(state) = self.egui_winit.as_mut() {
             let resp = state.on_window_event(&window, &event);
             if resp.repaint {
-                window.request_redraw();
+                // Con el mismo ritmo que el resto: un ratón de 1000 Hz no fuerza 1000 fotogramas
+                // por segundo a destiempo del monitor.
+                self.self_requested = true;
+                self.request_paced(&window, Instant::now());
             }
         }
     }
@@ -554,6 +791,7 @@ impl<A: UiApp> ApplicationHandler<UserEvent> for Shell<A> {
             Some(when) if when <= Instant::now() => {
                 self.next_repaint = None;
                 if let Some(w) = &self.window {
+                    self.self_requested = true;
                     w.request_redraw();
                 }
                 el.set_control_flow(ControlFlow::Wait);

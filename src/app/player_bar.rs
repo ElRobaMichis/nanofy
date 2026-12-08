@@ -300,10 +300,33 @@ impl App {
                 state.store(f.ctx(), id);
             }
         }
+        if r.changed() {
+            self.search_typed = Some(Instant::now());
+        }
         if r.lost_focus() && f.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.search_typed = None;
             self.run_search();
         }
+        self.search_as_you_type(ui.ctx());
         pill.max.x
+    }
+
+    /// Busca lo escrito al dejar de teclear `SEARCH_TYPE_PAUSE`: los resultados llegan mientras
+    /// se termina de escribir en vez de solo al pulsar Intro. Una consulta que ya se ve o ya está
+    /// en vuelo no se repite; borrar la caja vuelve a las categorías.
+    pub(super) fn search_as_you_type(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.search_typed else { return };
+        let left = SEARCH_TYPE_PAUSE.saturating_sub(at.elapsed());
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        self.search_typed = None;
+        let q = self.search_query.trim();
+        let same = !q.is_empty() && (self.search_result_for.as_deref() == Some(q) || self.search_pending.as_deref() == Some(q));
+        if !same {
+            self.run_search();
+        }
     }
 
     /// Píldora verde «Reiniciar para actualizar» de la barra superior (o solo su icono si no cabe).
@@ -551,7 +574,7 @@ impl App {
     }
 
     /// Playlist dentro de Fijados o Playlists desplegados (como en la referencia): fila de 34 px,
-    /// icono de 16 px a 38,5 del borde y el texto, algo más apagado, a 59. Las dinámicas llevan
+    /// icono de 20 px a 38,5 del borde y el texto, algo más apagado, a 59. Las dinámicas llevan
     /// un rayo verde en vez del icono.
     fn side_child(ui: &mut egui::Ui, text: &str, selected: bool, dynamic: bool, st: &TopStyle) -> egui::Response {
         let w = ui.available_width();
@@ -562,7 +585,7 @@ impl App {
         if dynamic {
             super::widgets::paint_bolt(ui.painter(), pos2(rect.min.x + 38.5, c - 1.0), 15.0, GREEN);
         } else {
-            icons::paint_side(ui.painter(), pos2(rect.min.x + 38.5, c - 1.0), 16.0, icon_color, Icon::PlaylistItem);
+            icons::paint_side(ui.painter(), pos2(rect.min.x + 38.5, c - 1.0), SIDE_CHILD_ICON, icon_color, Icon::PlaylistItem);
         }
         let g = galley_truncated(ui.painter(), text, theme::regular(SIDE_FONT), color, (w - SIDE_CHILD_TEXT_X - 24.0).max(20.0));
         if dynamic {
@@ -1422,6 +1445,8 @@ pub const SLOW_TEXT: &str = tk!("Cargando… la conexión va lenta");
 
 // ------------------------------------------------------------ medidas del reproductor
 
+/// Pausa al teclear tras la que Buscar lanza la consulta sola.
+const SEARCH_TYPE_PAUSE: Duration = Duration::from_millis(250);
 /// Caja de los iconos del reproductor (su rejilla: cada unidad, un píxel).
 const BOX: f32 = 28.0;
 const BAR_RADIUS: u8 = 10;
@@ -1644,6 +1669,9 @@ const SIDE_FONT: f32 = 14.5;
 /// la primera y después de la última (la primera, 47 px bajo el centro de su sección; la fila
 /// siguiente, 53,5 bajo la última).
 const SIDE_CHILD_H: f32 = 34.0;
+/// Icono de las playlists desplegadas: el de la cabecera, a 20 px. A 16 el dibujo no cabe (la
+/// nota se queda en 3 píxeles y se pierde) y a 18 los trazos caen a medias entre píxeles.
+const SIDE_CHILD_ICON: f32 = 20.0;
 const SIDE_CHILD_TEXT_X: f32 = 59.0;
 const SIDE_CHILD_BEFORE: f32 = 47.0 - SIDE_ROW_H / 2.0 - SIDE_CHILD_H / 2.0;
 const SIDE_CHILD_AFTER: f32 = 53.5 - SIDE_ROW_H / 2.0 - SIDE_CHILD_H / 2.0;

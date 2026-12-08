@@ -87,7 +87,7 @@ const BAR_TEXT: Color32 = Color32::from_gray(108);
 const VIEW_BG: Color32 = Color32::from_gray(19);
 const TITLE: Color32 = Color32::from_gray(228);
 const SUB: Color32 = Color32::from_gray(122);
-const COUNT: Color32 = Color32::from_gray(127);
+pub(super) const COUNT: Color32 = Color32::from_gray(127);
 const PLACEHOLDER: Color32 = Color32::from_gray(61);
 const PLACEHOLDER_ICON: Color32 = Color32::from_gray(147);
 const PLACEHOLDER_STACK: Color32 = Color32::from_gray(38);
@@ -100,7 +100,7 @@ const PIN_BG: Color32 = Color32::from_gray(18);
 const PIN_ICON: Color32 = Color32::from_rgb(124, 190, 154);
 /// Las playlists de Spotify con id así son sus mixes y listas: su número se tiñe con la franja
 /// de color de abajo de la portada.
-const SPOTIFY_MADE: &str = "37i9dQZ";
+pub(super) const SPOTIFY_MADE: &str = "37i9dQZ";
 
 /// Colores de la página: en oscuro, los de la referencia; en claro, los de la paleta (la
 /// referencia solo existe en oscuro).
@@ -329,13 +329,16 @@ pub(super) fn px(painter: &egui::Painter, p: egui::Pos2) -> (f32, f32) {
     ((p.x * ppp).round(), (p.y * ppp).round())
 }
 
-/// Número de canciones teñido con la franja de abajo de la portada de un mix de Spotify: gris
-/// claro (195) con un 12 % de lo que esa franja se aparta de su gris.
-fn count_tint(bottom: Color32) -> Color32 {
-    let (r, g, b) = (bottom.r() as f32, bottom.g() as f32, bottom.b() as f32);
-    let m = (r + g + b) / 3.0;
-    let c = |v: f32| (195.0 + 0.12 * (v - m)).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgb(c(r), c(g), c(b))
+/// Número de canciones de un mix de Spotify: del color de la franja de abajo de su portada, tal
+/// cual (en el Home de Figma la franja amarilla (248, 231, 43) da un «50» del mismo amarillo, la
+/// verde oscura (39, 133, 106) uno verde oscuro). Solo una franja casi negra, que dejaría el
+/// número invisible sobre el fondo, vuelve al gris de siempre.
+pub(super) fn count_tint(bottom: Color32) -> Color32 {
+    if bottom.r().max(bottom.g()).max(bottom.b()) < 70 {
+        COUNT
+    } else {
+        Color32::from_rgb(bottom.r(), bottom.g(), bottom.b())
+    }
 }
 
 /// Lo que pinta una tarjeta.
@@ -971,10 +974,23 @@ impl App {
             }
         }
 
+        if let Some(page) = self.library_item_page(item) {
+            self.hover_prefetch(&resp, &page);
+        }
         if resp.clicked() {
             self.open_library_item(item);
         }
         self.library_item_menu(&resp, item, &d.key, d.pinned);
+    }
+
+    /// Página a la que lleva un elemento (para precargarla al pasar el ratón).
+    fn library_item_page(&self, item: Item) -> Option<Page> {
+        match item {
+            Item::Playlist(i) => self.playlists.get(i).map(|pl| Page::Playlist(pl.id.clone())),
+            Item::Album(i) => self.saved_albums.get(i).map(|a| Page::Album(a.id.clone())),
+            Item::Artist(i) => self.followed_artists.get(i).map(|a| Page::Artist(a.id.clone())),
+            _ => None,
+        }
     }
 
     fn open_library_item(&mut self, item: Item) {
@@ -1109,6 +1125,9 @@ impl App {
             if d.pinned {
                 super::icons::paint_side(ui.painter(), pos2(rect.max.x - 24.0, rect.center().y), 16.0, PIN_ICON, Icon::Pin);
             }
+            if let Some(page) = self.library_item_page(item) {
+                self.hover_prefetch(&r, &page);
+            }
             if r.clicked() {
                 self.open_library_item(item);
             }
@@ -1234,10 +1253,10 @@ mod tests {
 
     #[test]
     fn numero_teñido_con_la_franja() {
-        // Franja gris: gris claro sin tinte.
-        assert_eq!(count_tint(Color32::from_gray(90)), Color32::from_gray(195));
-        // Franja amarilla (Rock Mix de la referencia): amarillento claro.
-        let c = count_tint(Color32::from_rgb(200, 231, 112));
-        assert!(c.g() > c.b() && c.r() > c.b(), "{c:?}");
+        // Como en Figma: el color de la franja tal cual (Chill Mix, Upbeat Mix).
+        assert_eq!(count_tint(Color32::from_rgb(248, 231, 43)), Color32::from_rgb(248, 231, 43));
+        assert_eq!(count_tint(Color32::from_rgb(39, 133, 106)), Color32::from_rgb(39, 133, 106));
+        // Franja casi negra: el gris de siempre (si no, el número no se vería).
+        assert_eq!(count_tint(Color32::from_rgb(20, 30, 25)), COUNT);
     }
 }

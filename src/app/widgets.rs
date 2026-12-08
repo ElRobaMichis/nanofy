@@ -64,7 +64,16 @@ pub struct RowOpts<'a> {
     /// Ancho con el que se reparten las columnas de la tabla, si no es el de la tabla (la de
     /// «Canciones que te gustan» va a todo lo ancho con las columnas de las demás listas).
     pub cols_w: Option<f32>,
+    /// Filas grandes de «Tus más escuchadas» del artista (Artist.png de Figma): 72 px de alto,
+    /// portada de 50, título de 17 y duración y corazón a una distancia fija del borde.
+    pub big: bool,
 }
+
+/// Filas grandes (`RowOpts::big`), medidas en Artist.png de Figma desde el borde de la sección.
+const BIG_ROW_H: f32 = 72.0;
+const BIG_DUR_END: f32 = 711.0;
+const BIG_HEART_X: f32 = 782.0;
+const BIG_HEART: f32 = 28.0;
 
 impl<'a> RowOpts<'a> {
     pub fn tracks(show_cover: bool, show_album: bool) -> Self {
@@ -78,6 +87,7 @@ impl<'a> RowOpts<'a> {
             selectable: true,
             select: false,
             cols_w: None,
+            big: false,
         }
     }
 
@@ -259,6 +269,7 @@ impl App {
                     if r.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
+                    self.hover_prefetch(&r, &page(id.to_string()));
                     if r.clicked() {
                         self.actions.push(Action::Go(page(id.to_string())));
                     }
@@ -831,15 +842,17 @@ impl App {
         }
         let p = theme::palette(ui.ctx());
         let width = ui.available_width();
+        let big = opts.big;
+        let row_h = if big { BIG_ROW_H } else { ROW_H };
         let show_album = opts.show_album && width > 620.0;
 
         // Columnas (en puntos): número | portada | título+artistas | álbum | acciones+duración
         let gap = 12.0;
-        let pad = 12.0;
+        let pad = if big { 20.0 } else { 12.0 };
         // Paneles estrechos (cola lateral): sin número y con la columna derecha mínima.
         let narrow = width < 420.0 && !opts.selectable;
-        let num_w = if narrow { 0.0 } else { 26.0 };
-        let cover_w = if opts.show_cover { 40.0 } else { 0.0 };
+        let num_w = if narrow { 0.0 } else if big { 22.0 } else { 26.0 };
+        let cover_w = if !opts.show_cover { 0.0 } else if big { 50.0 } else { 40.0 };
         // En modo seleccionable la columna de duración va más a la izquierda (≈ 38 % del ancho).
         let right_w = if opts.selectable && show_album {
             (width * 0.30).max(230.0)
@@ -860,13 +873,14 @@ impl App {
         let left = ui.cursor().min.x;
         let mut x0 = left + pad;
         let num_x = x0;
-        x0 += if narrow { 0.0 } else { num_w + gap };
+        x0 += if narrow { 0.0 } else if big { num_w + 20.0 } else { num_w + gap };
         let cover_x = x0;
         if opts.show_cover {
             x0 += cover_w + gap;
         }
         let title_x = x0;
-        let right_x = left + width - pad - right_w;
+        // Filas grandes: la duración acaba a 711 px del borde y el corazón va centrado a 782.
+        let right_x = if big { left + BIG_DUR_END - 50.0 } else { left + width - pad - right_w };
         let (album_w, by_w, date_w, album_x, by_x, date_x, title_w) = loop {
             let contrib = show_by;
             let by_w = if show_by { 120.0 } else { 0.0 };
@@ -937,10 +951,10 @@ impl App {
             ui.add_space(4.0);
         }
 
-        let (rect, _) = ui.allocate_exact_size(vec2(width, n as f32 * ROW_H), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(width, n as f32 * row_h), Sense::hover());
         let clip = ui.clip_rect();
-        let first = ((clip.top() - rect.top()) / ROW_H).floor().max(0.0) as usize;
-        let last = (((clip.bottom() - rect.top()) / ROW_H).ceil().max(0.0) as usize).min(n);
+        let first = ((clip.top() - rect.top()) / row_h).floor().max(0.0) as usize;
+        let last = (((clip.bottom() - rect.top()) / row_h).ceil().max(0.0) as usize).min(n);
         if first >= last {
             return;
         }
@@ -950,8 +964,8 @@ impl App {
 
         for i in first..last {
             let t = &tracks[i];
-            let y = rect.min.y + i as f32 * ROW_H;
-            let row = Rect::from_min_size(pos2(rect.min.x, y), vec2(width, ROW_H));
+            let y = rect.min.y + i as f32 * row_h;
+            let row = Rect::from_min_size(pos2(rect.min.x, y), vec2(width, row_h));
             let id = ui.id().with((list_id, i));
             let resp = ui.interact(row, id, Sense::click());
             let selected = self
@@ -965,10 +979,12 @@ impl App {
             // menú el botón desaparecería y el menú con él.
             let hov = resp.hovered() || resp.contains_pointer() || self.song_menu_on(list_id, i);
             if selected || hov {
-                ui.painter().rect_filled(row.shrink2(vec2(4.0, 1.0)), CornerRadius::same(10), p.hover);
+                // Filas grandes: el fondo solo hasta los botones (la sección no ocupa todo el ancho).
+                let bg = if big { Rect::from_min_max(row.min, pos2((left + BIG_HEART_X + 24.0 + 2.0 * 34.0 + 12.0).min(row.max.x), row.max.y)) } else { row };
+                ui.painter().rect_filled(bg.shrink2(vec2(4.0, 1.0)), CornerRadius::same(10), p.hover);
             }
             let is_now = now_uri.as_deref() == Some(t.uri.as_str());
-            let y_range = y..=y + ROW_H;
+            let y_range = y..=y + row_h;
             // Botón de reproducir de la fila apretado (aún sin soltar): la precarga inteligente la
             // prepara entera en ese rato.
             let mut pressing = false;
@@ -995,12 +1011,12 @@ impl App {
                     } else {
                         i as u32 + 1
                     };
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, num.to_string(), theme::regular(14.0), p.weak);
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, num.to_string(), theme::regular(if big { 16.5 } else { 14.0 }), p.weak);
                 }
             }
 
             if opts.show_cover {
-                let r = Rect::from_min_size(pos2(cover_x, y + (ROW_H - cover_w) / 2.0), vec2(cover_w, cover_w));
+                let r = Rect::from_min_size(pos2(cover_x, y + (row_h - cover_w) / 2.0), vec2(cover_w, cover_w));
                 let url = t.cover(64).map(|s| s.to_string());
                 self.cover_in(ui, url.as_deref(), r, 6);
             }
@@ -1011,13 +1027,18 @@ impl App {
                 let mut c = child_in(ui, r, Layout::top_down(Align::Min));
                 c.set_width(title_w);
                 c.spacing_mut().item_spacing.y = 2.0;
-                c.add_space((ROW_H - 36.0) / 2.0);
+                c.add_space(if big { 12.0 } else { (row_h - 36.0) / 2.0 });
+                if big {
+                    // Los artistas («small») también más grandes, como en la referencia.
+                    c.style_mut().text_styles.insert(egui::TextStyle::Small, theme::regular(14.5));
+                    c.spacing_mut().item_spacing.y = 1.0;
+                }
                 let hidden = t.id.as_ref().map(|i| self.hidden_tracks.contains(i)).unwrap_or(false);
                 // Una que seguro no puede sonar se ve apagada (como una oculta), pero se puede
                 // pulsar igual: es solo un aviso, quien decide es el reproductor.
                 let unplayable = t.is_playable == Some(false);
                 let color = if is_now { GREEN } else if hidden || unplayable { p.faint } else { p.text };
-                c.add(Label::new(RichText::new(&t.name).font(theme::regular(14.0)).color(color)).truncate());
+                c.add(Label::new(RichText::new(&t.name).font(theme::regular(if big { 17.0 } else { 14.0 })).color(color)).truncate());
                 if narrow {
                     let names = t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
                     c.add(Label::new(RichText::new(names).small().color(p.weak)).truncate());
@@ -1049,6 +1070,9 @@ impl App {
                     if l.hovered() {
                         c.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
+                    if let Some(id) = &a.id {
+                        self.hover_prefetch(&l, &Page::Album(id.clone()));
+                    }
                     if l.clicked() {
                         if let Some(id) = &a.id {
                             self.actions.push(Action::Go(Page::Album(id.clone())));
@@ -1079,7 +1103,37 @@ impl App {
             }
 
             // Duración, corazón y añadir a playlist (alineados a la derecha)
-            if opts.selectable {
+            if big {
+                let cy = y + row_h / 2.0;
+                let g = ui.painter().layout_no_wrap(fmt_ms(t.duration_ms), theme::regular(16.0), p.weak);
+                ui.painter().galley(pos2(left + BIG_DUR_END - g.size().x, cy - g.size().y / 2.0), g, p.weak);
+                if let Some(tid) = &t.id {
+                    let liked = self.liked_set.contains(tid);
+                    let (icon, color) = if liked { (Icon::HeartFilled, GREEN) } else { (Icon::Heart, p.weak) };
+                    let hc = pos2(left + BIG_HEART_X, cy);
+                    let hr = ui.interact(Rect::from_center_size(hc, vec2(40.0, 40.0)), id.with("like"), Sense::click());
+                    let color = if hr.hovered() && !liked { p.text } else { color };
+                    icons::paint(ui.painter(), Rect::from_center_size(hc, vec2(BIG_HEART, BIG_HEART)), color, icon);
+                    if hr.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if hr.clicked() {
+                        self.actions.push(Action::Like(tid.clone(), !liked));
+                    }
+                    if hov {
+                        let area = Rect::from_min_max(pos2(hc.x + 24.0, y), pos2(hc.x + 24.0 + 2.0 * 34.0, y + row_h));
+                        let mut c = child_in(ui, area, Layout::left_to_right(Align::Center));
+                        c.spacing_mut().item_spacing.x = 2.0;
+                        if icons::button(&mut c, Icon::PlusSquare, 32.0, p.weak).on_hover_text(crate::i18n::t("Añadir a playlist")).clicked() {
+                            self.open_add_dialog(vec![t.uri.clone()]);
+                        }
+                        let more = icons::button(&mut c, Icon::More, 32.0, p.weak).on_hover_text(crate::i18n::t("Más"));
+                        if more.clicked() {
+                            self.toggle_song_menu(Self::song_menu_for(t, &opts, list_id, i, Anchor::Dots(more.rect)));
+                        }
+                    }
+                }
+            } else if opts.selectable {
                 let r = Rect::from_x_y_ranges(right_x..=right_x + right_w, y_range);
                 let uri = t.uri.clone();
                 let is_sel = self.sel_list == list_id && self.sel.contains(&uri);
@@ -1112,7 +1166,7 @@ impl App {
                 let mut c = child_in(ui, Rect::from_min_max(r.min, pos2(circle.min.x - 6.0, r.max.y)), Layout::left_to_right(Align::Center));
                 c.spacing_mut().item_spacing.x = 2.0;
                 let g = c.painter().layout_no_wrap(fmt_ms(t.duration_ms), theme::regular(12.0), p.weak);
-                let (drect, _) = c.allocate_exact_size(vec2(50.0, ROW_H), Sense::hover());
+                let (drect, _) = c.allocate_exact_size(vec2(50.0, row_h), Sense::hover());
                 c.painter().galley(pos2(drect.min.x, drect.center().y - g.size().y / 2.0), g, p.weak);
                 if let Some(tid) = &t.id {
                     // El corazón se ve siempre: verde relleno con Me gusta, solo contorno si no.
@@ -1487,6 +1541,9 @@ impl App {
                 let uy = at.y + 2.0;
                 ui.painter().line_segment([pos2(drawn.min.x, uy), pos2(drawn.max.x - if last { 0.0 } else { 4.0 }, uy)], Stroke::new(1.0, c));
             }
+            if let (Some(r), Some(link)) = (resp.as_ref(), link) {
+                self.hover_prefetch(r, &page(link.to_string()));
+            }
             if resp.is_some_and(|r| r.clicked()) {
                 if let Some(link) = link {
                     self.actions.push(Action::Go(page(link.to_string())));
@@ -1592,15 +1649,43 @@ pub fn paint_bolt(painter: &egui::Painter, c: egui::Pos2, h: f32, color: Color32
     painter.add(egui::Shape::convex_polygon(vec![p(0.44, 0.4), p(0.92, 0.4), p(0.28, 1.0)], color, stroke));
 }
 
+///
+/// El resultado es el de quitar caracteres de uno en uno hasta que quepa, pero buscando el corte
+/// por bisección: antes se maquetaba el texto una vez por cada carácter quitado (unas 20 veces
+/// por celda con un título largo, en cada fotograma y en cada fila visible).
 pub fn galley_truncated(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
-    let mut label = text.to_string();
-    let mut galley = painter.layout_no_wrap(label.clone(), font.clone(), color);
-    while galley.size().x > max_w && label.chars().count() > 3 {
-        let n = label.chars().count() - 2;
-        label = label.chars().take(n).collect::<String>().trim_end().to_string() + "…";
-        galley = painter.layout_no_wrap(label.clone(), font.clone(), color);
+    let galley = painter.layout_no_wrap(text.to_string(), font.clone(), color);
+    let len = text.chars().count();
+    if galley.size().x <= max_w || len <= 3 {
+        return galley;
     }
-    galley
+    // Los `m` primeros caracteres, sin espacios al final, y los puntos suspensivos.
+    let cut = |m: usize| -> String { text.chars().take(m).collect::<String>().trim_end().to_string() + "…" };
+    let layout = |label: String| painter.layout_no_wrap(label, font.clone(), color);
+    // Mayor `m` en [lo, hi] con el que cabe (el ancho crece con `m`).
+    let (mut lo, mut hi) = (1usize, len - 1);
+    let mut best: Option<std::sync::Arc<egui::Galley>> = None;
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let label = cut(mid);
+        if label.chars().count() <= 3 {
+            // Demasiado corto para seguir recortando: aquí paraba también el recorte de uno en uno.
+            lo = mid + 1;
+            continue;
+        }
+        let g = layout(label);
+        if g.size().x <= max_w {
+            best = Some(g);
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best.unwrap_or_else(|| {
+        // Ni el más corto cabe: el primer recorte de 3 caracteres o menos, como antes.
+        let m = (1..len).rev().find(|&m| cut(m).chars().count() <= 3).unwrap_or(1);
+        layout(cut(m))
+    })
 }
 
 pub fn uri_to_link(uri: &str) -> String {
@@ -1615,6 +1700,42 @@ pub fn uri_to_link(uri: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// El recorte por bisección da el mismo texto que quitar caracteres de uno en uno.
+    #[test]
+    fn recorte_igual_que_uno_a_uno() {
+        fn one_by_one(painter: &egui::Painter, text: &str, font: egui::FontId, max_w: f32) -> String {
+            let mut label = text.to_string();
+            let mut galley = painter.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE);
+            while galley.size().x > max_w && label.chars().count() > 3 {
+                let n = label.chars().count() - 2;
+                label = label.chars().take(n).collect::<String>().trim_end().to_string() + "…";
+                galley = painter.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE);
+            }
+            label
+        }
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), egui::Rect::EVERYTHING);
+        let texts = [
+            "Una canción con un título bastante largo (Remastered 2011)",
+            "Los Ángeles   de  Charlie",
+            "ÁÉÍÓÚ ñandú — «comillas» 日本語のタイトル",
+            "abc",
+            "abcd",
+            "x y z w v u",
+            "",
+        ];
+        for text in texts {
+            for w10 in 0..60 {
+                let max_w = w10 as f32 * 7.0;
+                let font = egui::FontId::proportional(14.0);
+                let want = one_by_one(&painter, text, font.clone(), max_w);
+                let got = galley_truncated(&painter, text, font, Color32::WHITE, max_w).text().to_string();
+                assert_eq!(got, want, "«{text}» a {max_w}");
+            }
+        }
+    }
 
     /// Con el ancho de la referencia (tabla de 1039 px) cada columna cae donde en ella.
     #[test]

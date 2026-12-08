@@ -79,6 +79,10 @@ pub const SAVE_RECENT_SEARCHES: Op =
 pub const REMOVE_RECENT_SEARCHES: Op =
     Op { name: "removeRecentSearches", hash: "ece96d7b82c820fb9938dd1df50dee3e53737d808c3883e3d01c467c423601b0", route: "xpui-routes-recent-searches" };
 
+/// Cabecera de un artista: oyentes mensuales (y seguidores, ranking, ciudades…).
+pub const ARTIST_OVERVIEW: Op =
+    Op { name: "queryArtistOverview", hash: "4bc52527bb77a5f8bbb9afe491e9aa725698d29ab73bff58d49169ee29800167", route: "xpui-routes-artist" };
+
 /// Un podcast: nombre, editorial, portada y sus colores, descripción, temas, valoración y si se
 /// sigue.
 pub const SHOW_META: Op =
@@ -394,13 +398,14 @@ impl Pathfinder {
             if !(200..=299).contains(&status) {
                 return Err(format!("HTTP {status}: {}", snippet(&text)));
             }
-            let v = v.ok_or_else(|| t("respuesta que no es JSON").to_string())?;
+            let mut v = v.ok_or_else(|| t("respuesta que no es JSON").to_string())?;
             if let Some(e) = v["errors"].as_array().filter(|e| !e.is_empty()) {
                 log::info!("pathfinder {}: errores: {}", op.name, snippet(&Value::Array(e.clone()).to_string()));
             }
-            return match &v["data"] {
+            // Se saca sin copiar: `data` es casi toda la respuesta (cientos de KB en una página).
+            return match v["data"].take() {
                 Value::Null => Err(tr!("{} sin data", op.name)),
-                d => Ok(d.clone()),
+                d => Ok(d),
             };
         }
     }
@@ -419,15 +424,18 @@ impl Pathfinder {
         // Con plazo: si alguno caducó se pide de nuevo por el http_client de librespot, que no
         // tiene plazo propio, y una sesión colgada (reconectando) dejaría el carril de búsqueda
         // parado sin llegar nunca a la Web API.
-        let token = self
-            .handle
-            .block_on(async { tokio::time::timeout(TIMEOUT, session.login5().auth_token()).await })
+        // Los dos a la vez: en frío (o al caducar) eran dos viajes de ida y vuelta en serie.
+        let (token, client_token) = self.handle.block_on(async {
+            tokio::join!(
+                tokio::time::timeout(TIMEOUT, session.login5().auth_token()),
+                tokio::time::timeout(TIMEOUT, session.spclient().client_token()),
+            )
+        });
+        let token = token
             .map_err(|_| PfErr::Failed(t("token: sin respuesta").to_string()))?
             .map_err(|e| PfErr::Failed(format!("token: {e}")))?
             .access_token;
-        let client_token = self
-            .handle
-            .block_on(async { tokio::time::timeout(TIMEOUT, session.spclient().client_token()).await })
+        let client_token = client_token
             .map_err(|_| PfErr::Failed(t("client-token: sin respuesta").to_string()))?
             .map_err(|e| PfErr::Failed(format!("client-token: {e}")))?;
         // El agente propio (y no el http_client de librespot): ese comparte el límite de

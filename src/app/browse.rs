@@ -705,6 +705,9 @@ impl App {
                 for e in items {
                     let kind = if e.kind == "artist" { super::widgets::CardKind::Artist } else { super::widgets::CardKind::Album };
                     let r = self.card(ui, super::widgets::CardInfo { kind, cover: e.image.as_deref(), title: &e.title, subtitle: &e.subtitle, count: None, pinned: false });
+                    if let Some(page) = entry_page(e) {
+                        self.hover_prefetch(&r, &page);
+                    }
                     if r.clicked() {
                         go = entry_page(e);
                     }

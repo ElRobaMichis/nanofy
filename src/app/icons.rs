@@ -988,8 +988,247 @@ impl Prim {
     }
 }
 
+// ------------------------------------------------------------ iconos de diseño (SVG)
+
+/// SVG del set de diseño (`assets/icons`, exportado de Figma) para el icono, si lo hay. Los que no
+/// tienen se dibujan con las primitivas de `build`, en el mismo estilo.
+fn svg_source(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::Home => include_str!("../../assets/icons/home.svg"),
+        Icon::HomeFilled => include_str!("../../assets/icons/home_filled.svg"),
+        Icon::Search => include_str!("../../assets/icons/search.svg"),
+        Icon::Heart => include_str!("../../assets/icons/like.svg"),
+        Icon::HeartFilled => include_str!("../../assets/icons/like_filled.svg"),
+        Icon::Pin => include_str!("../../assets/icons/pin.svg"),
+        Icon::Playlist => include_str!("../../assets/icons/playlist.svg"),
+        // La de una playlist de la lista lateral: la misma del set (antes, una máscara copiada de
+        // una imagen de referencia, de bordes blandos).
+        Icon::PlaylistItem => include_str!("../../assets/icons/playlist.svg"),
+        Icon::Album => include_str!("../../assets/icons/album.svg"),
+        Icon::Artist => include_str!("../../assets/icons/artist.svg"),
+        Icon::History => include_str!("../../assets/icons/history.svg"),
+        Icon::Library => include_str!("../../assets/icons/library.svg"),
+        Icon::Play => include_str!("../../assets/icons/play_simple.svg"),
+        Icon::Pause => include_str!("../../assets/icons/pause_simple.svg"),
+        Icon::Prev => include_str!("../../assets/icons/prev.svg"),
+        Icon::Next => include_str!("../../assets/icons/next.svg"),
+        Icon::Shuffle => include_str!("../../assets/icons/shuffle.svg"),
+        Icon::Repeat => include_str!("../../assets/icons/loop.svg"),
+        Icon::Volume => include_str!("../../assets/icons/volume.svg"),
+        Icon::Queue => include_str!("../../assets/icons/queue.svg"),
+        Icon::AddToQueue => include_str!("../../assets/icons/add_to_queue.svg"),
+        Icon::Lyrics => include_str!("../../assets/icons/lyrics.svg"),
+        Icon::Mic => include_str!("../../assets/icons/karaoke.svg"),
+        Icon::Podcast => include_str!("../../assets/icons/podcast.svg"),
+        Icon::Devices => include_str!("../../assets/icons/device.svg"),
+        Icon::ThumbsUp => include_str!("../../assets/icons/upvote.svg"),
+        Icon::Camera => include_str!("../../assets/icons/camera.svg"),
+        Icon::CheckCircle => include_str!("../../assets/icons/check_filled.svg"),
+        Icon::Person => include_str!("../../assets/icons/user.svg"),
+        Icon::Plus => include_str!("../../assets/icons/add_simple.svg"),
+        Icon::PlusCircle => include_str!("../../assets/icons/add.svg"),
+        Icon::PlusSquare => include_str!("../../assets/icons/add_to_playlist.svg"),
+        Icon::More => include_str!("../../assets/icons/more.svg"),
+        Icon::Settings => include_str!("../../assets/icons/settings.svg"),
+        Icon::Grid => include_str!("../../assets/icons/grid.svg"),
+        Icon::List => include_str!("../../assets/icons/list.svg"),
+        Icon::Back => include_str!("../../assets/icons/left.svg"),
+        Icon::Forward => include_str!("../../assets/icons/right.svg"),
+        Icon::ChevronRight => include_str!("../../assets/icons/right.svg"),
+        Icon::ChevronDown => include_str!("../../assets/icons/down.svg"),
+        Icon::ChevronUp => include_str!("../../assets/icons/up.svg"),
+        Icon::ArrowLeft => include_str!("../../assets/icons/arrow_left.svg"),
+        Icon::ArrowRight => include_str!("../../assets/icons/arrow_right.svg"),
+        Icon::Close => include_str!("../../assets/icons/close.svg"),
+        Icon::Check => include_str!("../../assets/icons/checked.svg"),
+        Icon::People => include_str!("../../assets/icons/friends.svg"),
+        Icon::Share => include_str!("../../assets/icons/share.svg"),
+        Icon::Download => include_str!("../../assets/icons/download.svg"),
+        Icon::Bookmark => include_str!("../../assets/icons/save.svg"),
+        Icon::BookmarkFilled => include_str!("../../assets/icons/save_filled.svg"),
+        Icon::Sort => include_str!("../../assets/icons/sort.svg"),
+        Icon::Filter => include_str!("../../assets/icons/filter.svg"),
+        Icon::Sliders => include_str!("../../assets/icons/adjust.svg"),
+        Icon::Eye => include_str!("../../assets/icons/show.svg"),
+        Icon::EyeOff => include_str!("../../assets/icons/show_filled.svg"),
+        Icon::DragHandle => include_str!("../../assets/icons/move2.svg"),
+        Icon::Folder => include_str!("../../assets/icons/folder.svg"),
+        Icon::Book => include_str!("../../assets/icons/audiobook.svg"),
+        Icon::Edit => include_str!("../../assets/icons/edit.svg"),
+        Icon::Radio => include_str!("../../assets/icons/radio.svg"),
+        Icon::TextSize => include_str!("../../assets/icons/font.svg"),
+        Icon::Bolt => include_str!("../../assets/icons/dynamic.svg"),
+        Icon::Episode => include_str!("../../assets/icons/video.svg"),
+        Icon::Equalizer => include_str!("../../assets/icons/playing.svg"),
+        _ => return None,
+    })
+}
+
+/// Cuadro de la rejilla de 41×41 de los SVG que ocupa el icono: (esquina, lado). El dibujo cabe en
+/// unas 23,6 unidades centradas en 20,2; con 27,5 de lado queda del mismo tamaño (y con el mismo
+/// margen) que los iconos propios en su rejilla de 24.
+const SVG_VIEW: (f32, f32) = (6.45, 27.5);
+
+/// Tinta en blanco y huecos en negro: el set pinta en gris o verde, y en negro lo que se recorta
+/// (el visto dentro del círculo relleno). Así la cobertura sale del canal rojo premultiplicado y el
+/// color lo pone el tinte, como en el resto de iconos.
+fn svg_ink(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    loop {
+        let next = ["fill=\"", "stroke=\""].iter().filter_map(|k| rest.find(k).map(|i| (i, k.len()))).min();
+        let Some((i, klen)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..i + klen]);
+        rest = &rest[i + klen..];
+        let end = rest.find('"').unwrap_or(rest.len());
+        let value = rest[..end].trim().to_ascii_lowercase();
+        out.push_str(match value.as_str() {
+            "none" => "none",
+            "black" | "#000" | "#000000" => "#000000",
+            _ => "#ffffff",
+        });
+        rest = &rest[end..];
+    }
+}
+
+/// Alfa (0..255) de un icono SVG rasterizado a `px`×`px` píxeles con resvg (suavizado analítico).
+fn rasterize_svg(src: &str, px: usize) -> Option<Vec<u8>> {
+    let tree = resvg::usvg::Tree::from_str(&svg_ink(src), &resvg::usvg::Options::default(), &resvg::usvg::Resolvers::default()).ok()?;
+    // El cuadro común; si el dibujo no cabe en él con algo de margen (los anchos: cámara,
+    // amigos...), uno algo mayor centrado en el dibujo, para que no salga cortado.
+    let (mut x0, mut y0, mut side) = (SVG_VIEW.0, SVG_VIEW.0, SVG_VIEW.1);
+    if let Some(b) = tree.root().abs_stroke_bounding_box() {
+        const MARGIN: f32 = 0.75;
+        let fits = b.left() - MARGIN >= x0 && b.top() - MARGIN >= y0 && b.right() + MARGIN <= x0 + side && b.bottom() + MARGIN <= y0 + side;
+        if !fits {
+            side = side.max(b.width() + 2.0 * MARGIN).max(b.height() + 2.0 * MARGIN);
+            x0 = (b.left() + b.right() - side) / 2.0;
+            y0 = (b.top() + b.bottom() - side) / 2.0;
+        }
+    }
+    let k = px as f32 / side;
+    render_sharpest(&tree, px, k, -x0 * k, -y0 * k)
+}
+
+/// Rasteriza `tree` a `px`×`px` con escala `k` y traslación (`tx`, `ty`), probando desplazamientos
+/// de menos de medio píxel y quedándose con el más nítido: el que deja más píxeles llenos o vacíos
+/// y menos a medias. Un trazo fino centrado en el borde entre dos píxeles sale como dos columnas
+/// grises (borroso); movido medio píxel cae en una sola. Es una especie de «hinting» automático,
+/// y solo se calcula una vez por icono y tamaño (luego va a la caché de texturas).
+fn render_sharpest(tree: &resvg::usvg::Tree, px: usize, k: f32, tx: f32, ty: f32) -> Option<Vec<u8>> {
+    // Empieza sin desplazar: es la referencia de cuánto llega la tinta al borde del cuadro.
+    const STEPS: [f32; 4] = [0.0, -0.25, 0.25, 0.5];
+    let border = |a: &[u8]| (0..px).flat_map(|i| [a[i], a[(px - 1) * px + i], a[i * px], a[i * px + px - 1]]).max().unwrap_or(0);
+    let mut best: Option<(f32, Vec<u8>)> = None;
+    let mut edge0 = None;
+    for dy in STEPS {
+        for dx in STEPS {
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(px as u32, px as u32)?;
+            resvg::render(tree, resvg::tiny_skia::Transform::from_row(k, 0.0, 0.0, k, tx + dx, ty + dy), &mut pixmap.as_mut());
+            let a: Vec<u8> = pixmap.data().as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+            // Ningún desplazamiento puede acercar la tinta al borde (se vería cortada).
+            let edge = border(&a);
+            let e0 = *edge0.get_or_insert(edge);
+            if edge > e0.saturating_add(8) {
+                continue;
+            }
+            // Nitidez: cuánto de la tinta está en píxeles casi llenos (Σa² / Σa).
+            let (sum, sq) = a.iter().fold((0f32, 0f32), |(s, q), &v| {
+                let v = v as f32 / 255.0;
+                (s + v, q + v * v)
+            });
+            let score = if sum > 0.0 { sq / sum } else { 0.0 };
+            // Ante empate, el que menos se mueve.
+            let score = score - (dx.abs() + dy.abs()) * 1e-4;
+            if best.as_ref().is_none_or(|(b, _)| score > *b) {
+                best = Some((score, a));
+            }
+        }
+    }
+    best.map(|(_, a)| a)
+}
+
+/// Versión para tamaños pequeños (`assets/icons/small`): la misma forma en una rejilla de 24 con
+/// trazo de 1,2, dibujada para verse a unos 16 px. Reducir la grande a ese tamaño deja sus trazos
+/// en fracciones de píxel y se ve borrosa (el pin, que es casi todo diagonales).
+fn svg_small(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::Home => include_str!("../../assets/icons/small/home.svg"),
+        Icon::Search => include_str!("../../assets/icons/small/search.svg"),
+        Icon::Heart => include_str!("../../assets/icons/small/like.svg"),
+        Icon::Pin => include_str!("../../assets/icons/small/pin.svg"),
+        Icon::Playlist => include_str!("../../assets/icons/small/playlist.svg"),
+        Icon::Album => include_str!("../../assets/icons/small/album.svg"),
+        Icon::Artist => include_str!("../../assets/icons/small/artist.svg"),
+        Icon::Library => include_str!("../../assets/icons/small/library.svg"),
+        Icon::Play => include_str!("../../assets/icons/small/play_simple.svg"),
+        Icon::Pause => include_str!("../../assets/icons/small/pause_simple.svg"),
+        Icon::Prev => include_str!("../../assets/icons/small/prev.svg"),
+        Icon::Next => include_str!("../../assets/icons/small/next.svg"),
+        Icon::Shuffle => include_str!("../../assets/icons/small/shuffle.svg"),
+        Icon::Repeat => include_str!("../../assets/icons/small/loop.svg"),
+        Icon::Volume => include_str!("../../assets/icons/small/volume.svg"),
+        Icon::Queue => include_str!("../../assets/icons/small/queue.svg"),
+        Icon::AddToQueue => include_str!("../../assets/icons/small/add_to_queue.svg"),
+        Icon::Lyrics => include_str!("../../assets/icons/small/lyrics.svg"),
+        Icon::Podcast => include_str!("../../assets/icons/small/podcast.svg"),
+        Icon::Person => include_str!("../../assets/icons/small/user.svg"),
+        Icon::Plus => include_str!("../../assets/icons/small/add_simple.svg"),
+        Icon::PlusCircle => include_str!("../../assets/icons/small/add.svg"),
+        Icon::PlusSquare => include_str!("../../assets/icons/small/add_to_playlist.svg"),
+        Icon::More => include_str!("../../assets/icons/small/more.svg"),
+        Icon::Back => include_str!("../../assets/icons/small/left.svg"),
+        Icon::Forward => include_str!("../../assets/icons/small/right.svg"),
+        Icon::ChevronRight => include_str!("../../assets/icons/small/right.svg"),
+        Icon::ChevronDown => include_str!("../../assets/icons/small/down.svg"),
+        Icon::ChevronUp => include_str!("../../assets/icons/small/up.svg"),
+        Icon::ArrowLeft => include_str!("../../assets/icons/small/arrow_left.svg"),
+        Icon::ArrowRight => include_str!("../../assets/icons/small/arrow_right.svg"),
+        Icon::Close => include_str!("../../assets/icons/small/close.svg"),
+        Icon::Share => include_str!("../../assets/icons/small/share.svg"),
+        Icon::Download => include_str!("../../assets/icons/small/download.svg"),
+        Icon::Folder => include_str!("../../assets/icons/small/folder.svg"),
+        Icon::Book => include_str!("../../assets/icons/small/audiobook.svg"),
+        Icon::Radio => include_str!("../../assets/icons/small/radio.svg"),
+        Icon::Episode => include_str!("../../assets/icons/small/video.svg"),
+        Icon::Equalizer => include_str!("../../assets/icons/small/playing.svg"),
+        _ => return None,
+    })
+}
+
+/// Hasta este tamaño en píxeles se usa la versión pequeña, si la hay.
+const SMALL_MAX_PX: usize = 17;
+/// Desde este lado en píxeles la versión pequeña se pinta 1:1 (una unidad de su rejilla, un
+/// píxel), como se diseñó; por debajo se reduce lo justo para que quepa.
+const SMALL_NATIVE_PX: f32 = 15.0;
+
+/// Alfa de un icono de la versión pequeña a `px`×`px`: centrado en el cuadro con un desplazamiento
+/// con el desplazamiento subpíxel más nítido (`render_sharpest`).
+fn rasterize_svg_small(src: &str, px: usize) -> Option<Vec<u8>> {
+    let tree = resvg::usvg::Tree::from_str(&svg_ink(src), &resvg::usvg::Options::default(), &resvg::usvg::Resolvers::default()).ok()?;
+    let mut k = (px as f32 / SMALL_NATIVE_PX).min(1.0);
+    // Si el dibujo no cabe con algo de margen (alguno ancho), se reduce un poco más.
+    if let Some(b) = tree.root().abs_stroke_bounding_box() {
+        let half = (12.0 - b.left()).max(b.right() - 12.0).max(12.0 - b.top()).max(b.bottom() - 12.0) + 0.75;
+        k = k.min(px as f32 / 2.0 / half);
+    }
+    let t = px as f32 / 2.0 - 12.0 * k;
+    render_sharpest(&tree, px, k, t, t)
+}
+
 /// Alfa (0..255) del icono rasterizado a `px`×`px` píxeles.
 fn rasterize(icon: Icon, px: usize) -> Vec<u8> {
+    if px <= SMALL_MAX_PX {
+        if let Some(a) = svg_small(icon).and_then(|src| rasterize_svg_small(src, px)) {
+            return a;
+        }
+    }
+    if let Some(a) = svg_source(icon).and_then(|src| rasterize_svg(src, px)) {
+        return a;
+    }
     let mut d = Draw::default();
     build(icon, &mut d);
     let scale = px as f32 / d.grid;
@@ -1043,6 +1282,9 @@ fn texture(ctx: &egui::Context, icon: Icon, px: u16) -> egui::TextureId {
 
 /// Máscara copiada de la referencia de diseño para un icono de la barra lateral, si la hay.
 fn side_mask(icon: Icon) -> Option<&'static Mask> {
+    if svg_source(icon).is_some() {
+        return None;
+    }
     Some(match icon {
         Icon::Pin => &icon_masks::PIN,
         Icon::Playlist => &icon_masks::PLAYLIST,
@@ -1224,6 +1466,29 @@ mod tests {
         }
     }
 
+    /// Todos los SVG del set se leen y se rasterizan (uno roto volvería en silencio al dibujo
+    /// propio); el recoloreado deja la tinta en blanco y lo recortado en negro.
+    #[test]
+    fn svg_del_set() {
+        for &icon in ALL {
+            if let Some(src) = svg_source(icon) {
+                assert!(rasterize_svg(src, 24).is_some(), "{icon:?}: SVG no válido");
+            }
+            if let Some(src) = svg_small(icon) {
+                assert!(rasterize_svg_small(src, 16).is_some(), "{icon:?}: SVG pequeño no válido");
+            }
+        }
+        assert_eq!(
+            svg_ink(r##"<svg fill="none"><path stroke="#898989"/><circle fill="#1ED760"/><path stroke="black"/></svg>"##),
+            r##"<svg fill="none"><path stroke="#ffffff"/><circle fill="#ffffff"/><path stroke="#000000"/></svg>"##
+        );
+        // El visto dentro del círculo relleno queda hueco: en el centro del trazo no hay tinta.
+        let a = rasterize(Icon::CheckCircle, 48);
+        let solid = a.iter().filter(|&&x| x > 250).count();
+        let holes = a.iter().enumerate().filter(|&(i, &x)| x < 10 && (12..36).contains(&(i % 48)) && (12..36).contains(&(i / 48))).count();
+        assert!(solid > 400 && holes > 15, "{solid} {holes}");
+    }
+
     /// El trazo es redondo en los extremos: más allá del final de una línea, a medio grosor, aún
     /// hay tinta (con remate cuadrado la habría también, pero no en la diagonal de la esquina).
     #[test]
@@ -1278,3 +1543,4 @@ mod tests {
         println!("{}", out.display());
     }
 }
+

@@ -527,6 +527,7 @@ impl App {
         let searching = self.settings_ui.search_open && !self.settings_ui.search.trim().is_empty();
         let base = row.min.y + TAB_BASE;
         let sep_y = row.max.y - 0.5;
+        let mut underline: Option<Rect> = None;
         let font = theme::regular(TAB_FONT);
         let mut x = row.min.x + PAD_X + 1.0;
         let lupa = pos2(row.max.x - SEARCH_FROM_RIGHT, row.min.y + 28.5);
@@ -552,8 +553,7 @@ impl App {
                 let g = ui.painter().layout_no_wrap(t(label).to_string(), font.clone(), color);
                 text_on_baseline(ui.painter(), pos2(x, base), g, color);
                 if selected {
-                    let under = Rect::from_min_max(pos2(x - 6.0, sep_y - 1.2), pos2(x + w + 6.0, sep_y + 1.5));
-                    ui.painter().rect_filled(under, CornerRadius::same(1), GREEN);
+                    underline = Some(Rect::from_min_max(pos2(x - 6.0, sep_y - 0.5), pos2(x + w + 6.0, sep_y + 1.5)));
                 }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -605,6 +605,9 @@ impl App {
             }
         }
         ui.painter().line_segment([pos2(row.min.x, sep_y), pos2(row.max.x, sep_y)], Stroke::new(1.0, k.separator));
+        if let Some(u) = underline {
+            ui.painter().rect_filled(u, CornerRadius::same(1), GREEN);
+        }
     }
 
     /// Lo de debajo de las pestañas: las secciones de la pestaña o, buscando, lo que coincide.
@@ -847,9 +850,10 @@ impl App {
                 ..View::new(t("Precarga inteligente"), Some(t("Prepara la canción sobre la que pasas el ratón para que suene al instante.")), Ctl::Toggle(s.smart_preload))
             },
             Row::Fps => {
-                let opts = [60u32, 120, 144, 240];
+                let opts = FPS_OPTIONS;
                 let sel = opts.iter().position(|f| *f == s.fps_cap).unwrap_or(usize::MAX);
-                View::new(t("Límite de fotogramas"), Some(t("Solo durante animaciones; en reposo no se repinta.")), Ctl::Chips(opts.iter().map(|f| f.to_string()).collect(), sel))
+                let labels = opts.iter().map(|&f| if f == 0 { t("Auto").to_string() } else { f.to_string() }).collect();
+                View::new(t("Límite de fotogramas"), Some(t("«Auto» va a la frecuencia de tu monitor. Solo durante animaciones; en reposo no se repinta.")), Ctl::Chips(labels, sel))
             }
             Row::AudioCache => {
                 let mb = match self.settings_ui.drag {
@@ -1229,7 +1233,7 @@ impl App {
             (Row::Autoplay, Event::Toggle) => self.set_autoplay(!self.settings.autoplay),
             (Row::MediaKeys, Event::Toggle) => self.apply_setting(ctx, |s| s.media_keys = !s.media_keys),
             (Row::Preload, Event::Toggle) => self.apply_setting(ctx, |s| s.smart_preload = !s.smart_preload),
-            (Row::Fps, Event::Choose(i)) => self.apply_setting(ctx, |s| s.fps_cap = [60, 120, 144, 240][i.min(3)]),
+            (Row::Fps, Event::Choose(i)) => self.apply_setting(ctx, |s| s.fps_cap = FPS_OPTIONS[i.min(FPS_OPTIONS.len() - 1)]),
             (Row::AudioCache, Event::SliderMove(f)) => self.settings_ui.drag = Some(Drag::Cache(cache_mb_at(f))),
             (Row::AudioCache, Event::SliderDone(f)) => {
                 self.settings_ui.drag = None;
@@ -1971,6 +1975,9 @@ fn cache_mb_at(f: f32) -> u64 {
     let steps = (CACHE_MAX_MB / CACHE_STEP_MB) as f32;
     ((f.clamp(0.0, 1.0) * steps).round() as u64) * CACHE_STEP_MB
 }
+
+/// Opciones del límite de fotogramas (0 = automático, la frecuencia del monitor).
+const FPS_OPTIONS: [u32; 5] = [0, 60, 120, 144, 240];
 
 /// Escala de la interfaz en una posición del deslizador (de 5 en 5 %).
 fn zoom_at(f: f32) -> f32 {

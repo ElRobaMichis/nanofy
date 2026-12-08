@@ -104,13 +104,50 @@ pub fn current(dirs: &Dirs) -> Option<Build> {
 
 /// Versión y fecha de una build, con `soloist -V`:
 /// `soloist 1.3.10.55 build 1794247288 (20261109) (g19412df6ea) (windows/x86_64)`.
+///
+/// Lanzar el proceso cuesta decenas de ms (más si el antivirus lo mira) y se pedía varias veces
+/// en el arranque, antes de enseñar la ventana, y luego cada 90 s. El resultado se recuerda en
+/// memoria y en un fichero junto al ejecutable, ligado a su tamaño y fecha de modificación: si
+/// el ejecutable cambia, se vuelve a preguntar.
 pub fn exe_version(exe: &Path) -> Result<(String, (i32, u32, u32)), String> {
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("-V").stdin(std::process::Stdio::null());
-    no_window(&mut cmd);
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    parse_version(&text).ok_or_else(|| format!("versión no reconocida: {}", text.trim()))
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static MEMO: OnceLock<Mutex<HashMap<(PathBuf, String), (String, (i32, u32, u32))>>> = OnceLock::new();
+    let stamp = std::fs::metadata(exe).ok().map(|m| {
+        let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        format!("{} {mtime}", m.len())
+    });
+    let memo = MEMO.get_or_init(Default::default);
+    let key = stamp.as_ref().map(|s| (exe.to_path_buf(), s.clone()));
+    if let Some(hit) = key.as_ref().and_then(|k| memo.lock().unwrap_or_else(|p| p.into_inner()).get(k).cloned()) {
+        return Ok(hit);
+    }
+    let sidecar = exe.with_extension("version");
+    let from_disk = stamp.as_ref().and_then(|s| {
+        let text = std::fs::read_to_string(&sidecar).ok()?;
+        let (first, rest) = text.split_once('\n')?;
+        (first == s).then(|| parse_version(rest)).flatten()
+    });
+    let found = match from_disk {
+        Some(v) => v,
+        None => {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("-V").stdin(std::process::Stdio::null());
+            no_window(&mut cmd);
+            let out = cmd.output().map_err(|e| e.to_string())?;
+            let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+            let v = parse_version(&text).ok_or_else(|| format!("versión no reconocida: {}", text.trim()))?;
+            if let Some(s) = &stamp {
+                let line = text.lines().find(|l| l.trim_start().starts_with("soloist ")).unwrap_or_default();
+                let _ = std::fs::write(&sidecar, format!("{s}\n{}\n", line.trim()));
+            }
+            v
+        }
+    };
+    if let Some(k) = key {
+        memo.lock().unwrap_or_else(|p| p.into_inner()).insert(k, found.clone());
+    }
+    Ok(found)
 }
 
 /// Saca la versión y la fecha de la salida de `soloist -V`.

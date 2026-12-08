@@ -287,6 +287,8 @@ pub enum Req {
     SaveRecentSearches(Vec<String>),
     RemoveRecentSearches(Vec<String>),
     ArtistTop(String),
+    /// Oyentes mensuales del artista (pathfinder, queryArtistOverview).
+    ArtistListeners(String),
     /// Pista completa (álbum, portada) por los metadatos internos.
     TrackInfo(String),
     /// Página de canción: escuchas y artistas (pathfinder), créditos y recomendadas.
@@ -491,6 +493,7 @@ pub enum Resp {
     BrowsePage(BrowsePage),
     RecentSearches(Vec<BrowseEntry>),
     ArtistTop(Vec<Track>),
+    ArtistListeners(u64),
     TrackInfo(Track),
     TrackPage(Box<TrackPage>),
     /// `None`: Genius no tiene esa canción (o no la encontramos con seguridad).
@@ -1755,9 +1758,13 @@ impl Client {
     /// GET de una fuente de letras externa: el cuerpo si responde 200 (cualquier otra cosa, al
     /// registro y `None`).
     fn ext_get(&self, url: &str, what: &str) -> Option<String> {
-        // Un fallo de conexión (a veces la primera tras abrir) se reintenta una vez enseguida.
+        // Un fallo de conexión (a veces la primera tras abrir) se reintenta una vez enseguida;
+        // un plazo agotado no: el servidor no contesta y reintentar duplicaba la espera.
         let call = || self.ext_agent.get(url).header("User-Agent", "Nanofy (cliente nativo de Spotify)").call();
         let mut resp = match call().or_else(|e| {
+            if matches!(e, ureq::Error::Timeout(_)) {
+                return Err(e);
+            }
             log::info!("{what}: {e}; otra vez");
             call()
         }) {
@@ -2622,15 +2629,26 @@ impl Client {
         let a = self
             .block(TIMEOUT_ITEM, librespot_metadata::Artist::get(&session, &uri))
             .map_err(|e| tr!("artista: {}", e))?;
-        // Un fallo de las populares llega como el de Req::ArtistTop y no impide la vista.
-        let top = self.tracks_by_ids(&top_track_ids(&a, &session.country()));
-        ui.send(Msg::Api(ApiResult { req: Req::ArtistTop(id.to_string()), result: top.map(Resp::ArtistTop) }));
         let firsts = |groups: &librespot_metadata::artist::AlbumGroups, cap: usize| -> Vec<SpotifyUri> {
             groups.iter().filter_map(|g| g.first().cloned()).take(cap).collect()
         };
-        let mut groups = self
-            .albums_from_uri_groups(&[firsts(&a.albums, 40), firsts(&a.singles, 40), firsts(&a.compilations, 20), firsts(&a.appears_on_albums, 30)])
-            .into_iter();
+        // Las populares y la discografía solo dependen de Artist::get: van a la vez (antes la
+        // discografía esperaba a que volvieran las populares, un viaje de ida y vuelta más).
+        // Un fallo de las populares llega como el de Req::ArtistTop y no impide la vista.
+        let top_ids = top_track_ids(&a, &session.country());
+        let groups = std::thread::scope(|s| {
+            s.spawn(|| {
+                let top = self.tracks_by_ids(&top_ids);
+                ui.send(Msg::Api(ApiResult { req: Req::ArtistTop(id.to_string()), result: top.map(Resp::ArtistTop) }));
+            });
+            // Oyentes mensuales para la cabecera: los metadatos internos no los traen.
+            s.spawn(|| {
+                let n = self.artist_listeners(id);
+                ui.send(Msg::Api(ApiResult { req: Req::ArtistListeners(id.to_string()), result: n.map(Resp::ArtistListeners) }));
+            });
+            self.albums_from_uri_groups(&[firsts(&a.albums, 40), firsts(&a.singles, 40), firsts(&a.compilations, 20), firsts(&a.appears_on_albums, 30)])
+        });
+        let mut groups = groups.into_iter();
         let mut next = || groups.next().unwrap_or_default();
         let (albums, singles, compilations, appears_on) = (next(), next(), next(), next());
         let latest = albums.iter().chain(singles.iter()).max_by(|x, y| x.release_date.cmp(&y.release_date)).cloned();
@@ -2661,6 +2679,15 @@ impl Client {
             appears_on,
             latest,
         })
+    }
+
+    /// Oyentes mensuales de un artista (lo que Spotify pone bajo su nombre).
+    fn artist_listeners(&self, id: &str) -> Result<u64, String> {
+        let v = self.pf.query(
+            crate::pathfinder::ARTIST_OVERVIEW,
+            serde_json::json!({"uri": format!("spotify:artist:{id}"), "locale": "", "includePrerelease": true}),
+        )?;
+        v["artistUnion"]["stats"]["monthlyListeners"].as_u64().ok_or_else(|| t("sin oyentes mensuales").to_string())
     }
 
     /// Podcast con episodios por los metadatos internos.
@@ -3173,7 +3200,9 @@ impl Client {
                 .header("Accept", "application/json")
                 .call()
         };
-        let mut resp = call().or_else(|_| call()).map_err(|e| format!("genius: {e}"))?;
+        let mut resp = call()
+            .or_else(|e| if matches!(e, ureq::Error::Timeout(_)) { Err(e) } else { call() })
+            .map_err(|e| format!("genius: {e}"))?;
         let status = resp.status().as_u16();
         if status != 200 {
             return Err(format!("genius: HTTP {status}"));
@@ -3193,13 +3222,21 @@ impl Client {
             log::info!("[genius] «{name}» de {first}: no está");
             return Ok(None);
         };
-        let mut notes = Vec::new();
-        for page in 1..=4 {
-            let v = self.genius_get(&format!("https://genius.com/api/referents?song_id={song_id}&text_format=plain&per_page=50&page={page}"))?;
-            let (mut more_notes, more) = crate::genius::notes_from_referents(&v);
-            notes.append(&mut more_notes);
-            if !more {
-                break;
+        // La primera página sola (la mayoría de canciones caben en ella); si hay más, las tres
+        // siguientes a la vez en vez de una detrás de otra, y se cortan en la primera que acaba.
+        let page_url = |page: u32| format!("https://genius.com/api/referents?song_id={song_id}&text_format=plain&per_page=50&page={page}");
+        let (mut notes, more) = crate::genius::notes_from_referents(&self.genius_get(&page_url(1))?);
+        if more {
+            let rest: Vec<Result<Value, String>> = std::thread::scope(|s| {
+                let handles: Vec<_> = (2..=4).map(|page| s.spawn(move || self.genius_get(&page_url(page)))).collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("genius: hilo".to_string()))).collect()
+            });
+            for v in rest {
+                let (mut more_notes, more) = crate::genius::notes_from_referents(&v?);
+                notes.append(&mut more_notes);
+                if !more {
+                    break;
+                }
             }
         }
         log::info!("[genius] «{name}» de {first}: canción {song_id}, {} anotaciones en {} ms", notes.len(), t0.elapsed().as_millis());
@@ -3849,6 +3886,7 @@ impl Client {
             }
             Req::TrackPage(id) => self.track_page(id).map(|p| Resp::TrackPage(Box::new(p))),
             Req::Genius { id, name, artist } => self.genius(name, artist).map(|song| Resp::Genius { id: id.clone(), song }),
+            Req::ArtistListeners(id) => Ok(Resp::ArtistListeners(self.artist_listeners(id)?)),
             Req::ArtistTop(id) => {
                 // /artists/{id}/top-tracks está restringido: usamos los metadatos internos. La
                 // página de artista ya no lo pide (salen con Req::ArtistView); queda para el

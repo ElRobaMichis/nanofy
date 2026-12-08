@@ -477,6 +477,46 @@ impl App {
                 }
                 _ => err("faltan w y h"),
             },
+            // Guarda en PNG el próximo fotograma (ver `shell::request_screenshot`).
+            // Rueda sintética para medir el scroll: `notches` muescas (negativas = hacia abajo)
+            // cada `every` fotogramas con el puntero en (x, y), en puntos de la ventana.
+            "scroll_bench" => {
+                let pos = egui::pos2(n(cmd, "x").unwrap_or(900) as f32, n(cmd, "y").unwrap_or(500) as f32);
+                let notches = n(cmd, "notches").unwrap_or(-20);
+                let every = n(cmd, "every").unwrap_or(4).max(1) as usize;
+                let dir = notches.signum() as f32;
+                let frames = (notches.unsigned_abs() as usize) * every;
+                crate::shell::inject_events((0..frames).map(|i| {
+                    let mut ev = vec![egui::Event::PointerMoved(pos)];
+                    if i % every == 0 {
+                        ev.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: egui::vec2(0.0, dir),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                    ev
+                }));
+                ctx.request_repaint();
+                ok()
+            }
+            // Movimiento de puntero sintético: cuenta como entrada (ritmo de la pantalla), como
+            // lo haría el clic que el modo de control sustituye.
+            "poke" => {
+                let pos = egui::pos2(n(cmd, "x").unwrap_or(900) as f32, n(cmd, "y").unwrap_or(500) as f32);
+                crate::shell::inject_events([vec![egui::Event::PointerMoved(pos)]]);
+                ctx.request_repaint();
+                ok()
+            }
+            "screenshot" => match s(cmd, "path") {
+                Some(p) => {
+                    crate::shell::request_screenshot(std::path::PathBuf::from(p));
+                    ctx.request_repaint();
+                    ok()
+                }
+                None => err("falta path"),
+            },
             "minimize" => {
                 // Lo cumple el shell (también con la ventana ya minimizada, sin pasada de egui).
                 self.request_window(crate::shell::WindowRequest::Minimized(b(cmd, "on", true)));
@@ -626,6 +666,8 @@ impl App {
             // Texto en la caja de Buscar sin pulsar Intro (como teclearlo).
             "search_text" => {
                 self.search_query = s(cmd, "q").unwrap_or("").to_string();
+                self.search_typed = Some(Instant::now());
+                ctx.request_repaint();
                 ok()
             }
             "search_filter" => match n(cmd, "n") {
@@ -1303,6 +1345,7 @@ impl App {
             }
             "frame_reset" => {
                 self.frame_hist.clear();
+                self.work_hist.clear();
                 self.frame_phases = [0.0; 4];
                 ok()
             }
@@ -1920,6 +1963,7 @@ impl App {
                 "avg_ms": if self.frame_hist.is_empty() { 0.0 } else { self.frame_hist.iter().sum::<f32>() / self.frame_hist.len() as f32 },
                 "max_ms": self.frame_hist.iter().cloned().fold(0.0f32, f32::max),
                 "phases_avg_ms": phases_avg,
+                "work": work_stats(&self.work_hist),
             },
             "startup": {
                 "first_frame_ms": crate::FIRST_FRAME_MS.get().copied(),
@@ -2203,5 +2247,38 @@ fn soloist_json(st: &crate::soloist::Status, enabled: bool) -> Value {
         "days_left": st.days_left,
         "device_id": st.device_id,
         "message": st.message,
+    })
+}
+
+/// Percentiles del trabajo por fotograma (total y por fase) de `work_hist`.
+fn work_stats(h: &[[f32; 6]]) -> Value {
+    if h.is_empty() {
+        return json!(null);
+    }
+    let pct = |mut v: Vec<f32>| {
+        if v.is_empty() {
+            return json!(null);
+        }
+        v.sort_by(|a, b| a.total_cmp(b));
+        let at = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
+        json!({"p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": at(1.0)})
+    };
+    json!({
+        "n": h.len(),
+        "total": pct(h.iter().map(|p| p[0] + p[1] + p[2]).collect()),
+        "ui": pct(h.iter().map(|p| p[0]).collect()),
+        "tess": pct(h.iter().map(|p| p[1]).collect()),
+        "raster": pct(h.iter().map(|p| p[2]).collect()),
+        // Intervalo entre fotogramas seguidos (los de más de 50 ms son pausas, no tirones).
+        "gap": pct(h.iter().map(|p| p[3]).filter(|g| *g > 0.0 && *g < 50.0).collect()),
+        "gaps_over_10ms": h.iter().filter(|p| p[3] > 10.4 && p[3] < 50.0).count(),
+        // Refresco saltado con la animación en marcha (uno o dos periodos de 144 Hz); los de
+        // ~33 ms son el ritmo de reposo (30 fps) al acabar, no tirones.
+        "skipped": h.iter().filter(|p| p[3] > 10.4 && p[3] < 24.0).count(),
+        "present": pct(h.iter().map(|p| p[4]).collect()),
+        "vblank_wait": pct(h.iter().map(|p| p[5]).collect()),
+        // Los fotogramas saltados con el anterior al lado: [trabajo, presentar, espera] de ese
+        // anterior y el intervalo que salió.
+        "skips": h.windows(2).filter(|w| w[1][3] > 10.4 && w[1][3] < 24.0).take(12).map(|w| json!([w[0][0] + w[0][1] + w[0][2], w[0][4], w[0][5], w[1][3], w[1][0] + w[1][1] + w[1][2]])).collect::<Vec<_>>(),
     })
 }

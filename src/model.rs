@@ -1325,30 +1325,60 @@ impl HomeItem {
 }
 
 impl HomeSection {
-    /// Filas de recomendaciones (frente a las basadas en tu biblioteca).
+    /// Filas de recomendaciones (frente a las basadas en tu biblioteca y lo que escuchas). Spotify
+    /// cambia cada semana las filas que propone («Recommended Stations», «Frida Forever», «Charlie
+    /// Parker»…) y sus títulos no siguen ningún patrón, así que se reconocen las personales y todo
+    /// lo demás cuenta como recomendado. Los títulos llegan en el idioma de la interfaz.
     pub fn is_recommendation(&self) -> bool {
+        // Las playlists tuyas que añadiste al inicio llevan su nombre de título: nunca lo son.
+        if self.id.starts_with("custom:") {
+            return false;
+        }
         let t = self.title.to_lowercase();
-        // Los títulos llegan en el idioma de la interfaz (se piden así a Spotify).
-        [
-            "más como",
-            "para fans de",
-            "descubre más de",
-            "recomendad",
-            "emisoras recomendadas",
-            "deja que",
-            "álbumes con canciones",
-            "more like",
-            "for fans of",
-            "discover more from",
-            "more from",
-            "recommended",
-            "because you",
-            "albums featuring songs",
-        ]
-        .iter()
-        .any(|p| t.starts_with(p))
-            || t.contains("recomend")
-            || t.contains("recommend")
+        const PERSONAL: [&str; 30] = [
+            "recently played",
+            "jump back in",
+            "your playlists",
+            "your top mixes",
+            "made for",
+            "your favorite artists",
+            "your favourite artists",
+            "best of artists",
+            "new releases for you",
+            "your shows",
+            "your episodes",
+            "your audiobooks",
+            "your heavy rotation",
+            "on repeat",
+            "liked songs",
+            "escuchado recientemente",
+            "escuchados recientemente",
+            "volver a escuchar",
+            "vuelve a escuchar",
+            "tus playlists",
+            "tus mixes",
+            "hecho para",
+            "creado para",
+            "tus artistas favoritos",
+            "lo mejor de los artistas",
+            "lo mejor de artistas",
+            "novedades para ti",
+            "tus podcasts",
+            "tus episodios",
+            "tus audiolibros",
+        ];
+        !PERSONAL.iter().any(|p| t.starts_with(p))
+    }
+
+    /// Las secciones fijadas que el feed nuevo ya no trae siguen con su última copia: Spotify
+    /// rota las filas cada semana y una fijada desaparecía igual (la chincheta no servía).
+    pub fn carry_pinned(old: &[HomeSection], mut new: Vec<HomeSection>, pinned: &[String]) -> Vec<HomeSection> {
+        for s in old {
+            if pinned.contains(&s.id) && !new.iter().any(|n| n.id == s.id) {
+                new.push(s.clone());
+            }
+        }
+        new
     }
 
     /// 0 música, 1 podcasts, 2 audiolibros (por el título y el tipo de los ítems).
@@ -1981,5 +2011,40 @@ mod tests {
         assert_eq!(l.lines[1].words, "Sin marcas");
         assert!(l.lines[1].syllables.is_empty());
         assert_eq!(l.lines[1].start_ms, 3000);
+    }
+
+    fn sec(id: &str, title: &str) -> HomeSection {
+        HomeSection { id: id.into(), title: title.into(), items: Vec::new() }
+    }
+
+    /// Las filas que Spotify propone (con títulos de cualquier forma) cuentan como recomendadas;
+    /// las de tu biblioteca y lo que escuchas, no; las playlists añadidas al inicio, nunca.
+    #[test]
+    fn filas_recomendadas_del_inicio() {
+        for t in ["Recommended Stations", "Frida Forever", "Charlie Parker", "More like Gorillaz", "For fans of Strawberry Guy", "Albums featuring songs you like", "Soundtrack your day", "Top picks in new music", "Recommended for today"] {
+            assert!(sec("spotify:section:x", t).is_recommendation(), "{t}");
+        }
+        for t in ["Recently played", "Jump back in", "Your playlists", "Your top mixes", "Made For Agustín", "Your favorite artists", "Best of artists", "New releases for you", "Escuchado recientemente", "Hecho para Agustín"] {
+            assert!(!sec("spotify:section:x", t).is_recommendation(), "{t}");
+        }
+        assert!(!sec("custom:abc", "Recommended mix").is_recommendation());
+    }
+
+    /// Una fijada que el feed nuevo ya no trae se queda con su última copia; las que no están
+    /// fijadas se van, y una fijada que sí llega se queda con la versión nueva.
+    #[test]
+    fn fijadas_sobreviven_al_feed_nuevo() {
+        let mut old_pinned = sec("a", "Frida Forever");
+        old_pinned.items.push(HomeItem { uri: "spotify:playlist:1".into(), ..Default::default() });
+        let old = vec![old_pinned, sec("b", "Charlie Parker"), sec("c", "Recently played")];
+        let mut fresh_c = sec("c", "Recently played");
+        fresh_c.items.push(HomeItem { uri: "spotify:album:2".into(), ..Default::default() });
+        let new = vec![fresh_c, sec("d", "Your top mixes")];
+        let pinned = vec!["a".to_string(), "c".to_string()];
+        let out = HomeSection::carry_pinned(&old, new, &pinned);
+        let ids: Vec<&str> = out.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["c", "d", "a"]);
+        assert_eq!(out[0].items[0].uri, "spotify:album:2");
+        assert_eq!(out[2].items.len(), 1);
     }
 }

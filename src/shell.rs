@@ -236,6 +236,69 @@ struct Shell<A: UiApp> {
     /// El repintado lo pidió la propia app (temporizador o entrada); si no, lo pidió el sistema y
     /// hay que presentar aunque nada haya cambiado.
     self_requested: bool,
+    /// Ráfaga de fotogramas presentados (scroll, animación) para el registro de fluidez.
+    burst: Burst,
+}
+
+/// Mide una ráfaga de fotogramas presentados seguidos y, al acabar, la deja en el registro
+/// (`[fluidez]`): intervalos, refrescos saltados, trabajo, presentar y espera al refresco. Es lo
+/// que pasa de verdad con la ventana a la vista, que la rueda sintética del modo de control no
+/// reproduce (con la ventana tapada, Windows presenta de otra manera).
+#[derive(Default)]
+struct Burst {
+    last: Option<Instant>,
+    /// [intervalo desde el anterior, trabajo, presentar, espera, vsync (0/1)] en ms.
+    frames: Vec<[f32; 5]>,
+}
+
+impl Burst {
+    /// Fin de la ráfaga: sin presentar en este tiempo.
+    const GAP_END: Duration = Duration::from_millis(150);
+
+    fn push(&mut self, t0: Instant, work: f32, present: f32, wait: f32, vsynced: bool, hz: u32, fps: u32) {
+        let gap = self.last.map(|l| t0.saturating_duration_since(l));
+        if gap.is_none_or(|g| g > Self::GAP_END) || self.frames.len() >= 2000 {
+            self.flush(hz, fps);
+        }
+        let gap_ms = gap.filter(|g| *g <= Self::GAP_END).map_or(0.0, |g| g.as_secs_f32() * 1000.0);
+        self.frames.push([gap_ms, work, present, wait, if vsynced { 1.0 } else { 0.0 }]);
+        self.last = Some(t0);
+    }
+
+    fn flush(&mut self, hz: u32, fps: u32) {
+        let f = std::mem::take(&mut self.frames);
+        if f.len() < 30 {
+            return;
+        }
+        let period = if hz > 0 { 1000.0 / hz as f32 } else { 1000.0 / 60.0 };
+        let col = |k: usize| {
+            let mut v: Vec<f32> = f.iter().skip(1).map(|x| x[k]).collect();
+            v.sort_by(f32::total_cmp);
+            v
+        };
+        let at = |v: &[f32], q: f32| v.get(((v.len().max(1) - 1) as f32 * q).round() as usize).copied().unwrap_or(0.0);
+        let gaps = col(0);
+        // Un refresco perdido son 2-4 periodos; más es una pausa entre golpes de rueda (no había
+        // nada que pintar), no un tirón.
+        let skipped = gaps.iter().filter(|g| **g > period * 1.5 && **g < period * 4.5).count();
+        let (work, present, wait) = (col(1), col(2), col(3));
+        let vsync = f.iter().filter(|x| x[4] > 0.5).count();
+        log::info!(
+            "[fluidez] {} fotogramas a {hz} Hz (límite {fps}): intervalo p50 {:.1} p95 {:.1} max {:.1} ms, {skipped} saltados ({:.0} %); trabajo p95 {:.1}, presentar p50 {:.1} p95 {:.1}, espera p50 {:.1} p95 {:.1} ms; vsync {}/{}",
+            f.len(),
+            at(&gaps, 0.5),
+            at(&gaps, 0.95),
+            at(&gaps, 1.0),
+            skipped as f32 * 100.0 / gaps.len().max(1) as f32,
+            at(&work, 0.95),
+            at(&present, 0.5),
+            at(&present, 0.95),
+            at(&wait, 0.5),
+            at(&wait, 0.95),
+            vsync,
+            f.len(),
+        );
+    }
 }
 
 /// Lo más que se deja sin presentar una ventana cuyo contenido no cambia.
@@ -363,6 +426,7 @@ pub fn run<A: UiApp + 'static>(
         vsynced: false,
         last_sig: None,
         last_present: Instant::now(),
+        burst: Burst::default(),
         self_requested: false,
     };
     event_loop.run_app(&mut shell)?;
@@ -659,6 +723,9 @@ impl<A: UiApp> Shell<A> {
                     // refresco: esperar otro con DwmFlush perdía uno entero (14 ms en vez de 7).
                     let at_rate = self.monitor_hz > 0 && self.effective_fps() + 2 >= self.monitor_hz;
                     vsynced = at_rate && (present_ms >= PRESENT_BLOCKED_MS || wait_vblank());
+                    let end = t0.elapsed().as_secs_f32() * 1000.0;
+                    let (hz, fps) = (self.monitor_hz, self.effective_fps());
+                    self.burst.push(t0, t_raster, present_ms, end - t_raster - present_ms, vsynced, hz, fps);
                 }
             }
         }

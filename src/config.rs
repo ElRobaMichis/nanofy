@@ -555,18 +555,35 @@ fn random_hex() -> String {
     out
 }
 
-/// Límite de fotogramas válido: 0 (automático, el del monitor) o entre 30 y 480.
+/// Opciones del límite de fotogramas en Ajustes (0 = automático, la frecuencia del monitor).
+pub const FPS_OPTIONS: [u32; 5] = [0, 60, 120, 144, 240];
+
+/// Límite de fotogramas válido: una de `FPS_OPTIONS`; cualquier otro, «Auto». Antes valía todo
+/// entre 30 y 480, y un valor guardado que Ajustes ya no ofrece (p. ej. 30) no salía marcado ni
+/// se podía ver: dejaba el scroll a 30 fps sin forma de saber por qué.
 pub fn clamp_fps(fps: u32) -> u32 {
-    if fps == 0 {
-        0
+    if FPS_OPTIONS.contains(&fps) {
+        fps
     } else {
-        fps.clamp(30, 480)
+        0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un límite que Ajustes no ofrece (los 30 de una versión anterior) pasa a «Auto»; los de
+    /// la lista se respetan.
+    #[test]
+    fn limite_de_fotogramas_fuera_de_la_lista_es_auto() {
+        assert_eq!(clamp_fps(30), 0);
+        assert_eq!(clamp_fps(90), 0);
+        assert_eq!(clamp_fps(1000), 0);
+        for f in FPS_OPTIONS {
+            assert_eq!(clamp_fps(f), f);
+        }
+    }
 
     /// Un settings.json de una versión anterior (sin `update_auto`) se lee entero: el campo nuevo
     /// toma su valor por defecto y lo demás, incluido el device_id, se conserva.

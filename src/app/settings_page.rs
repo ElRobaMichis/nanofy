@@ -850,7 +850,7 @@ impl App {
                 ..View::new(t("Precarga inteligente"), Some(t("Prepara la canción sobre la que pasas el ratón para que suene al instante.")), Ctl::Toggle(s.smart_preload))
             },
             Row::Fps => {
-                let opts = FPS_OPTIONS;
+                let opts = crate::config::FPS_OPTIONS;
                 let sel = opts.iter().position(|f| *f == s.fps_cap).unwrap_or(usize::MAX);
                 let labels = opts.iter().map(|&f| if f == 0 { t("Auto").to_string() } else { f.to_string() }).collect();
                 View::new(t("Límite de fotogramas"), Some(t("«Auto» va a la frecuencia de tu monitor. Solo durante animaciones; en reposo no se repinta.")), Ctl::Chips(labels, sel))
@@ -1233,7 +1233,7 @@ impl App {
             (Row::Autoplay, Event::Toggle) => self.set_autoplay(!self.settings.autoplay),
             (Row::MediaKeys, Event::Toggle) => self.apply_setting(ctx, |s| s.media_keys = !s.media_keys),
             (Row::Preload, Event::Toggle) => self.apply_setting(ctx, |s| s.smart_preload = !s.smart_preload),
-            (Row::Fps, Event::Choose(i)) => self.apply_setting(ctx, |s| s.fps_cap = FPS_OPTIONS[i.min(FPS_OPTIONS.len() - 1)]),
+            (Row::Fps, Event::Choose(i)) => self.apply_setting(ctx, |s| s.fps_cap = crate::config::FPS_OPTIONS[i.min(crate::config::FPS_OPTIONS.len() - 1)]),
             (Row::AudioCache, Event::SliderMove(f)) => self.settings_ui.drag = Some(Drag::Cache(cache_mb_at(f))),
             (Row::AudioCache, Event::SliderDone(f)) => {
                 self.settings_ui.drag = None;
@@ -1975,9 +1975,6 @@ fn cache_mb_at(f: f32) -> u64 {
     let steps = (CACHE_MAX_MB / CACHE_STEP_MB) as f32;
     ((f.clamp(0.0, 1.0) * steps).round() as u64) * CACHE_STEP_MB
 }
-
-/// Opciones del límite de fotogramas (0 = automático, la frecuencia del monitor).
-const FPS_OPTIONS: [u32; 5] = [0, 60, 120, 144, 240];
 
 /// Escala de la interfaz en una posición del deslizador (de 5 en 5 %).
 fn zoom_at(f: f32) -> f32 {

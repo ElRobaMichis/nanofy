@@ -239,6 +239,9 @@ pub struct Settings {
     pub library_kind: u8,
     /// Panel de la letra: la letra sigue a la canción (si no, se desplaza libremente).
     pub lyrics_sync: bool,
+    /// Tamaño de la letra en la página de canción: la posición del deslizador «Aa», de 0 (la más
+    /// pequeña) a 1 (la más grande); 0,6 es el normal.
+    pub lyrics_size: f32,
     /// Secciones del inicio fijadas arriba y ocultas (ids de sección).
     pub home_pinned: Vec<String>,
     pub home_hidden: Vec<String>,
@@ -302,6 +305,7 @@ impl Default for Settings {
             library_grouped: false,
             library_kind: 0,
             lyrics_sync: true,
+            lyrics_size: LYRICS_SIZE_DEFAULT,
             home_pinned: Vec::new(),
             home_hidden: Vec::new(),
             home_order: Vec::new(),
@@ -363,6 +367,7 @@ impl Settings {
         settings.zoom = settings.zoom.clamp(0.7, 2.0);
         settings.fps_cap = crate::config::clamp_fps(settings.fps_cap);
         settings.crossfade_secs = settings.crossfade_secs.clamp(CROSSFADE_SECS_MIN, CROSSFADE_SECS_MAX);
+        settings.lyrics_size = clamp_lyrics_size(settings.lyrics_size);
         // Guardamos siempre para que el archivo exista y el device_id quede fijo.
         if !keep_file {
             settings.save(paths);
@@ -553,6 +558,14 @@ fn random_hex() -> String {
     }
     out.truncate(40);
     out
+}
+
+/// Posición normal del deslizador del tamaño de la letra.
+pub const LYRICS_SIZE_DEFAULT: f32 = 0.6;
+
+/// El tamaño de la letra dentro de 0..=1 (uno raro o no numérico, el normal).
+pub fn clamp_lyrics_size(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(0.0, 1.0) } else { LYRICS_SIZE_DEFAULT }
 }
 
 /// Opciones del límite de fotogramas en Ajustes (0 = automático, la frecuencia del monitor).

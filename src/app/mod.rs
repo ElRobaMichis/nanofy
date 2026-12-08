@@ -8913,6 +8913,7 @@ impl App {
         self.draft.library_grouped = self.settings.library_grouped;
         self.draft.library_kind = self.settings.library_kind;
         self.draft.lyrics_sync = self.settings.lyrics_sync;
+        self.draft.lyrics_size = self.settings.lyrics_size;
         self.settings = self.draft.clone();
         self.settings.save(&self.paths);
         self.apply_theme(ctx);

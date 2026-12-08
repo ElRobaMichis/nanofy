@@ -111,6 +111,23 @@ const LINE_FIRST: f32 = 65.61;
 const LINE_PITCH: f32 = 53.04;
 const LINE_BLANK: f32 = 34.0;
 const LINE_FONT: f32 = 30.0;
+/// Tamaño de la letra (deslizador «Aa» junto al cuarto icono). Referencias 9.webp (normal) y
+/// 10.png (más pequeña), las dos a 1,2× (cliente = ref / 1,2 + 63): con el botón al 0,6 del
+/// recorrido, lo de arriba; al 0,2, la letra a 0,641 (19,23), cada 39,03 y la primera línea base a
+/// 54,1. Entre medias y por encima (hasta 40,8 al tope) se sigue la misma recta.
+const SIZE_SMALL_AT: f32 = 0.2;
+const SMALL_FONT: f32 = 19.23;
+const SMALL_PITCH: f32 = 39.03;
+const SMALL_FIRST: f32 = 54.1;
+/// El deslizador, a la altura del icono: carril de 84,2 a 165,4 (2,5 de alto, blanco al 11 %) y el
+/// centro del botón (radio 6, gris) de 86,3 (0) a 165,4 (1).
+const SIZE_TRACK_L: f32 = 84.2;
+const SIZE_KNOB_L: f32 = 86.3;
+const SIZE_KNOB_R: f32 = 165.4;
+const SIZE_TRACK_H: f32 = 2.5;
+const SIZE_KNOB_RADIUS: f32 = 6.0;
+const SIZE_TRACK: Color32 = Color32::from_rgba_premultiplied(28, 28, 28, 28);
+const SIZE_KNOB: Color32 = Color32::from_rgb(137, 138, 142);
 /// Margen de la derecha (como el de la izquierda, el de la portada).
 const MARGIN: f32 = 37.0;
 /// Ancho del panel en la referencia y portada más pequeña con el panel más estrecho.
@@ -122,6 +139,27 @@ const FOLLOW_AT: f32 = 0.35;
 const FOLLOW_PAUSE: f64 = 3.0;
 /// Hueco que deja el área de desplazamiento debajo de cada página (app/mod.rs).
 const PAGE_TAIL: f32 = 24.0;
+
+/// Medidas de la letra con el deslizador en `f` (0..=1).
+#[derive(Clone, Copy)]
+struct LyricSize {
+    font: f32,
+    pitch: f32,
+    first: f32,
+    blank: f32,
+    /// Resaltado de Genius: cuánto sube sobre la línea base y baja bajo ella.
+    up: f32,
+    down: f32,
+}
+
+fn lyric_size(f: f32) -> LyricSize {
+    let def = crate::config::LYRICS_SIZE_DEFAULT;
+    let k = (crate::config::clamp_lyrics_size(f) - def) / (SIZE_SMALL_AT - def);
+    let font = LINE_FONT + k * (SMALL_FONT - LINE_FONT);
+    let pitch = LINE_PITCH + k * (SMALL_PITCH - LINE_PITCH);
+    let s = font / LINE_FONT;
+    LyricSize { font, pitch, first: LINE_FIRST + k * (SMALL_FIRST - LINE_FIRST), blank: LINE_BLANK * pitch / LINE_PITCH, up: HL_UP * s, down: HL_DOWN * s }
+}
 
 /// Icono activo de la columna de la letra (sincronizar, comentarios): verde y un punto de radio
 /// 1,9 a 15,5 bajo su centro, como sincronizar en el panel de la letra.
@@ -706,7 +744,7 @@ impl App {
             ("song-lyr-sync", &sm::LYR_SYNC, ""),
             ("song-lyr-translate", &sm::LYR_TRANSLATE, t("Traducir (pronto)")),
             ("song-lyr-comment", &sm::LYR_COMMENT, ""),
-            ("song-lyr-size", &sm::LYR_SIZE, t("Tamaño del texto (pronto)")),
+            ("song-lyr-size", &sm::LYR_SIZE, t("Tamaño de la letra (pulsa para el normal)")),
         ];
         let on = self.settings.lyrics_sync;
         let current = self.player.now.as_ref().and_then(|n| n.id.as_deref()) == Some(page.id.as_str());
@@ -761,6 +799,46 @@ impl App {
                 self.track_scroll.paused_until = 0.0;
                 self.track_follow_now = current && (!on || !turn);
             }
+            if k == 3 {
+                if r.clicked() {
+                    self.set_lyrics_size(crate::config::LYRICS_SIZE_DEFAULT, true);
+                }
+                self.lyrics_size_slider(ui, painter, o, c.y);
+            }
+        }
+    }
+
+    /// El deslizador del tamaño de la letra, a la derecha de «Aa» (centrado en `y`): se pulsa o
+    /// se arrastra; se guarda al soltar.
+    fn lyrics_size_slider(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, o: egui::Pos2, y: f32) {
+        let (l, r) = (o.x + SIZE_KNOB_L, o.x + SIZE_KNOB_R);
+        let hit = Rect::from_min_max(pos2(o.x + SIZE_TRACK_L - 4.0, y - 12.0), pos2(r + SIZE_KNOB_RADIUS + 2.0, y + 12.0));
+        let resp = ui.interact(hit, ui.id().with("track_lyr_size"), Sense::click_and_drag()).on_hover_text(t("Tamaño de la letra"));
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let done = resp.clicked() || resp.drag_stopped();
+        let f = match resp.interact_pointer_pos() {
+            Some(p) if done || resp.dragged() => ((p.x - l) / (r - l)).clamp(0.0, 1.0),
+            _ => self.settings.lyrics_size,
+        };
+        self.set_lyrics_size(f, done);
+        let f = self.settings.lyrics_size;
+        let track = Rect::from_min_max(pos2(o.x + SIZE_TRACK_L, y - SIZE_TRACK_H / 2.0), pos2(r, y + SIZE_TRACK_H / 2.0));
+        painter.rect_filled(track, CornerRadius::same(2), SIZE_TRACK);
+        let knob = if resp.hovered() || resp.dragged() { SIZE_KNOB.lerp_to_gamma(Color32::WHITE, 0.3) } else { SIZE_KNOB };
+        painter.circle_filled(pos2(l + f * (r - l), y), SIZE_KNOB_RADIUS, knob);
+    }
+
+    /// Cambia el tamaño de la letra (y lo guarda si `save`).
+    pub(super) fn set_lyrics_size(&mut self, f: f32, save: bool) {
+        let f = crate::config::clamp_lyrics_size(f);
+        if f != self.settings.lyrics_size {
+            self.settings.lyrics_size = f;
+            self.draft.lyrics_size = f;
+        }
+        if save && !self.ephemeral {
+            self.settings.save(&self.paths);
         }
     }
 
@@ -825,14 +903,15 @@ impl App {
             Notes::Off => (o.x + width - MARGIN) - (o.x + line_x),
             _ => (card_left - CARD_GAP - (o.x + line_x)).max(160.0),
         };
-        let font = theme::semibold(LINE_FONT);
+        let size = lyric_size(self.settings.lyrics_size);
+        let font = theme::semibold(size.font);
         let mut rows: Vec<(f32, Option<std::sync::Arc<egui::Galley>>)> = Vec::with_capacity(lyrics.lines.len());
-        let mut y = LINE_FIRST;
+        let mut y = size.first;
         for line in &lyrics.lines {
             let words = line.words.trim();
             if words.is_empty() {
                 rows.push((y, None));
-                y += LINE_BLANK;
+                y += size.blank;
                 continue;
             }
             let g = painter.layout(words.to_string(), font.clone(), INK.sung, wrap);
@@ -841,7 +920,7 @@ impl App {
                 _ => 0.0,
             };
             rows.push((y, Some(g)));
-            y += LINE_PITCH + extra;
+            y += size.pitch + extra;
         }
         let end = rule_nat + y + 40.0;
 
@@ -921,7 +1000,7 @@ impl App {
         let hovered_span = pointer.and_then(|p| (0..rows.len()).find(|&i| line_area(i).is_some_and(|a| a.expand2(vec2(HL_PAD_L, 8.0)).contains(p)))).and_then(span_of);
         for (k, fill) in [(sel, HL_FILL), (hovered_span.filter(|h| Some(*h) != sel), HL_HOVER)] {
             if let Some(span) = k.map(|k| spans[k]) {
-                for (r, corners) in highlight_rects(&rows, span.first, span.last, o, rule_nat, line_x) {
+                for (r, corners) in highlight_rects(&rows, span.first, span.last, o, rule_nat, line_x, size) {
                     painter.rect_filled(r, corners, fill);
                 }
             }
@@ -983,7 +1062,7 @@ impl App {
         // La tarjeta, junto al verso elegido (o junto al primer renglón mientras no hay tramo).
         let first_line = rows.iter().position(|r| r.1.is_some()).unwrap_or(0);
         let top_line = sel.map(|k| spans[k].first).unwrap_or(first_line);
-        let card_top = o.y + rule_nat + rows.get(top_line).map_or(LINE_FIRST, |r| r.0) - HL_UP + CARD_TOP_DY;
+        let card_top = o.y + rule_nat + rows.get(top_line).map_or(size.first, |r| r.0) - size.up + CARD_TOP_DY;
         let card = match &notes {
             Notes::Off => None,
             Notes::Loading => Some((t("Buscando en Genius…").to_string(), None)),
@@ -1168,7 +1247,7 @@ impl App {
 /// renglón vacío parte el resaltado), con las esquinas redondeadas solo donde la forma tiene una
 /// esquina hacia fuera: arriba y abajo del todo, y a la derecha donde un renglón es más ancho que
 /// el de al lado (la esquina interior del escalón queda recta).
-fn highlight_rects(rows: &[(f32, Option<std::sync::Arc<egui::Galley>>)], first: usize, last: usize, o: egui::Pos2, rule: f32, line_x: f32) -> Vec<(Rect, CornerRadius)> {
+fn highlight_rects(rows: &[(f32, Option<std::sync::Arc<egui::Galley>>)], first: usize, last: usize, o: egui::Pos2, rule: f32, line_x: f32, size: LyricSize) -> Vec<(Rect, CornerRadius)> {
     let mut boxes: Vec<Option<Rect>> = Vec::new();
     for (base, g) in rows.iter().take(last + 1).skip(first) {
         boxes.push(g.as_ref().map(|g| {
@@ -1179,7 +1258,7 @@ fn highlight_rects(rows: &[(f32, Option<std::sync::Arc<egui::Galley>>)], first: 
                     _ => 0.0,
                 };
             let w = if g.rows.len() == 1 { ink_right(g) - ink_left(g) } else { g.size().x - ink_left(g) };
-            Rect::from_min_max(pos2(o.x + line_x - HL_PAD_L, base - HL_UP), pos2(o.x + line_x + w + HL_PAD_R, last_base + HL_DOWN))
+            Rect::from_min_max(pos2(o.x + line_x - HL_PAD_L, base - size.up), pos2(o.x + line_x + w + HL_PAD_R, last_base + size.down))
         }));
     }
     let mut out = Vec::new();

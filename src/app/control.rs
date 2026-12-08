@@ -1003,6 +1003,12 @@ impl App {
                 self.settings.lyrics_sync = b(cmd, "on", !self.settings.lyrics_sync);
                 ok()
             }
+            // Tamaño de la letra de la página de canción (`v`, 0..=1; 0,6 el normal).
+            "lyrics_size" => {
+                let v = cmd.get("v").and_then(|v| v.as_f64()).unwrap_or(crate::config::LYRICS_SIZE_DEFAULT as f64);
+                self.set_lyrics_size(v as f32, false);
+                ok()
+            }
             // Pestaña de la página de canción (0 Letra, 1 Créditos, 2 Más como esta) y su
             // desplazamiento (px desde arriba).
             "track_tab" => {
@@ -1884,6 +1890,7 @@ impl App {
             "library_kind": self.settings.library_kind,
             "queue_recent": self.queue_recent,
             "lyrics_sync": self.settings.lyrics_sync,
+            "lyrics_size": self.settings.lyrics_size,
             "lyrics_offset": self.lyrics_offset,
             "track_page": match self.page() {
                 Page::Track(id) => match self.track_pages.get(id) {

@@ -65,25 +65,29 @@ jobs:
   check:
     name: Compila (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
+          # En un contenedor de Ubuntu 22.04, como la release: el espejo de apt del runner a veces
+          # baja a ~35 kB/s y el paso de dependencias tardaba más de 3 min; en el contenedor, ~15 s.
           - os: ubuntu-24.04
+            container: ubuntu:22.04
             name: Linux
           - os: macos-15
             name: macOS
     steps:
-      - uses: actions/checkout@v7
-      # Los paquetes, de la caché: el espejo de Ubuntu del runner a veces baja a ~35 kB/s y
-      # `apt-get update` + instalar llegaba a 3 min y pico, más que todo lo demás junto.
+      # Antes que el checkout: el contenedor viene sin git ni curl.
       - name: Dependencias de Linux
         if: runner.os == 'Linux'
-        uses: awalsh128/cache-apt-pkgs-action@v1
-        with:
-          packages: pkg-config libasound2-dev libssl-dev libxkbcommon-dev libdbus-1-dev
-          version: "1"
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config libasound2-dev libssl-dev libxkbcommon-dev libdbus-1-dev
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

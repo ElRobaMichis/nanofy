@@ -7079,15 +7079,6 @@ impl App {
         self.media_dirty = true;
     }
 
-    /// Restaura al abrir: pide a Spotify la sesión de la cuenta (posición, cola y opciones
-    /// incluidas). Si no la hay, se usa la copia local (`restore_local`).
-    #[allow(dead_code)]
-    fn restore_now(&mut self) {
-        self.restore_wanted = false;
-        self.restore_awaiting = false;
-        self.restore_local();
-    }
-
     /// Decide si restaurar la sesión del servidor (más reciente) o la copia local. Espera a
     /// tener el estado del reproductor y el historial del servidor, salvo que `force` (plazo).
     fn try_decide_restore(&mut self, force: bool) {

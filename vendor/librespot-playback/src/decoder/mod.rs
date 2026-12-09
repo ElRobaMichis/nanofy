@@ -2,11 +2,6 @@ use std::ops::Deref;
 
 use thiserror::Error;
 
-#[cfg(feature = "passthrough-decoder")]
-mod passthrough_decoder;
-#[cfg(feature = "passthrough-decoder")]
-pub use passthrough_decoder::PassthroughDecoder;
-
 mod symphonia_decoder;
 pub use symphonia_decoder::SymphoniaDecoder;
 

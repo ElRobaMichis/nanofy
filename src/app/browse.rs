@@ -8,6 +8,7 @@
 //! escala) y relativas al borde del panel, que en ella está en (263, 65).
 
 use std::collections::HashMap;
+use crate::app::widgets::hand;
 
 use egui::{pos2, vec2, Color32, CornerRadius, Rect, Sense, Stroke};
 
@@ -298,9 +299,7 @@ impl App {
         let g = painter.layout_no_wrap(t("Reintentar").into(), theme::bold(14.0), Color32::BLACK);
         let w = g.size().x;
         text_on_baseline(&painter, pos2(b.center().x - w / 2.0, b.center().y + 5.0), g, Color32::BLACK);
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         if r.clicked() {
             self.page_errors.remove(key);
             self.requested.remove(key);
@@ -440,9 +439,7 @@ impl App {
         for k in -1..=1 {
             ui.painter().circle_filled(pos2(c.x + k as f32 * DOT_GAP, c.y), DOT_R, color);
         }
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         let all: Vec<String> = self.recent_searches.iter().flatten().map(|e| e.uri.clone()).collect();
         let mut clear = false;
         egui::Popup::menu(&r).show(|ui| {

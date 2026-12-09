@@ -12,6 +12,7 @@
 //! Medidas desde la esquina del panel del contenido, en píxeles del cliente.
 
 use std::time::Duration;
+use crate::app::widgets::hand;
 
 use egui::{pos2, vec2, Color32, CornerRadius, Rect, Sense};
 
@@ -621,9 +622,7 @@ impl App {
             let nrect = text_on_baseline(&painter, pos2(o.x + AV_TEXT_X + dx - ln, cy + AV_NAME_DY), name, INK.name);
             text_on_baseline(&painter, pos2(o.x + AV_TEXT_X + dx - lr, cy + AV_ROLE_DY), role, INK.role);
             let hit = ui.interact(avatar.union(nrect), ui.id().with(("track_artist", i)), Sense::click());
-            if hit.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
+            hand(&hit);
             if hit.clicked() && !a.id.is_empty() {
                 self.actions.push(Action::Go(Page::Artist(a.id.clone())));
             }
@@ -666,9 +665,7 @@ impl App {
             let (l, r) = (ink_left(&g), ink_right(&g));
             let rect = text_on_baseline(&painter, pos2(o.x + x - l, rule_y - TAB_BASE_UP), g, color);
             let hit = ui.interact(rect.expand2(vec2(10.0, 14.0)), ui.id().with(("track_tab", k)), Sense::click());
-            if hit.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
+            hand(&hit);
             if hit.clicked() {
                 self.track_tab = k as u8;
             }
@@ -789,9 +786,7 @@ impl App {
         } else {
             paint_mask(painter, "song-play", &sm::PLAY, px(painter, play), Color32::BLACK);
         }
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         if r.clicked() {
             if current {
                 self.play_pause();
@@ -1468,9 +1463,7 @@ impl App {
                 text_on_baseline(&painter, pos2(o.x + TAB_X - lr, o.y + y + 32.0), role, INK.role);
                 if let Some(aid) = &c.id {
                     let r = ui.interact(rect, ui.id().with(("track_credit", gi, pi)), Sense::click());
-                    if r.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    hand(&r);
                     if r.clicked() {
                         self.actions.push(Action::Go(Page::Artist(aid.clone())));
                     }
@@ -1506,7 +1499,6 @@ impl App {
                 header: true,
                 source: Source::Tracks,
                 editable_playlist: None,
-                selectable: true,
                 select: false,
                 cols_w: None,
                 big: false,

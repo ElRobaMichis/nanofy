@@ -13,6 +13,13 @@ use super::{Action, App, Page, PlayTarget, ROW_H};
 use crate::i18n::t;
 use crate::model::*;
 
+/// Cursor de mano mientras el ratón está encima de `r` (lo que se puede pulsar).
+pub fn hand(r: &egui::Response) {
+    if r.hovered() {
+        r.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
 pub const CARD_W: f32 = 168.0;
 pub const CARD_COVER: f32 = 152.0;
 pub const CARD_H: f32 = 226.0;
@@ -57,8 +64,6 @@ pub struct RowOpts<'a> {
     pub source: Source<'a>,
     /// Playlist propia desde la que se pueden quitar pistas.
     pub editable_playlist: Option<&'a str>,
-    /// Fila "rica": corazón siempre visible y botones de playlist/descargar/más al pasar el ratón.
-    pub selectable: bool,
     /// Círculo de selección múltiple (solo en páginas con barra de selección).
     pub select: bool,
     /// Ancho con el que se reparten las columnas de la tabla, si no es el de la tabla (la de
@@ -84,7 +89,6 @@ impl<'a> RowOpts<'a> {
             header: false,
             source: Source::Tracks,
             editable_playlist: None,
-            selectable: true,
             select: false,
             cols_w: None,
             big: false,
@@ -266,9 +270,7 @@ impl App {
                     let r = ui.add(
                         Label::new(RichText::new(name).small().color(color)).sense(Sense::click()),
                     );
-                    if r.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    hand(&r);
                     self.hover_prefetch(&r, &page(id.to_string()));
                     if r.clicked() {
                         self.actions.push(Action::Go(page(id.to_string())));
@@ -367,9 +369,7 @@ impl App {
         let galley = ui.painter().layout_no_wrap(text.to_string(), theme::regular(13.0), color);
         let pos = rect.center() - galley.size() / 2.0;
         ui.painter().galley(pos, galley, color);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         resp
     }
 
@@ -795,9 +795,7 @@ impl App {
         let p = theme::palette(ui.ctx());
         let w = ui.available_width().max(200.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         let mut changed = false;
         if resp.clicked() {
             *on = !*on;
@@ -836,7 +834,7 @@ impl App {
             return;
         }
         // Playlists, álbumes y Me gusta: la tabla grande de la referencia.
-        if opts.header && opts.selectable {
+        if opts.header {
             self.track_table(ui, list_id, tracks, opts);
             return;
         }
@@ -849,31 +847,21 @@ impl App {
         // Columnas (en puntos): número | portada | título+artistas | álbum | acciones+duración
         let gap = 12.0;
         let pad = if big { 20.0 } else { 12.0 };
-        // Paneles estrechos (cola lateral): sin número y con la columna derecha mínima.
-        let narrow = width < 420.0 && !opts.selectable;
-        let num_w = if narrow { 0.0 } else if big { 22.0 } else { 26.0 };
+        let num_w = if big { 22.0 } else { 26.0 };
         let cover_w = if !opts.show_cover { 0.0 } else if big { 50.0 } else { 40.0 };
         // En modo seleccionable la columna de duración va más a la izquierda (≈ 38 % del ancho).
-        let right_w = if opts.selectable && show_album {
-            (width * 0.30).max(230.0)
-        } else if opts.selectable {
-            (width * 0.38).max(230.0)
-        } else if narrow {
-            50.0 + 28.0 + 4.0
-        } else {
-            50.0 + 28.0 * 3.0 + 8.0
-        };
+        let right_w = if show_album { (width * 0.30).max(230.0) } else { (width * 0.38).max(230.0) };
         // Playlists con varios autores: columnas «Añadida por» y «Fecha» entre álbum y duración.
         // Si no hay sitio para el título, se ocultan por orden: fecha, álbum y «Añadida por» (lo
         // que distingue las filas de una playlist de varios autores es quién las añadió).
-        let contrib_all = self.rows_added_by && show_album && opts.selectable;
+        let contrib_all = self.rows_added_by && show_album;
         let mut show_date = contrib_all;
         let mut show_by = contrib_all;
         let mut show_album = show_album;
         let left = ui.cursor().min.x;
         let mut x0 = left + pad;
         let num_x = x0;
-        x0 += if narrow { 0.0 } else if big { num_w + 20.0 } else { num_w + gap };
+        x0 += if big { num_w + 20.0 } else { num_w + gap };
         let cover_x = x0;
         if opts.show_cover {
             x0 += cover_w + gap;
@@ -887,10 +875,8 @@ impl App {
             let date_w = if show_date { 100.0 } else { 0.0 };
             let album_w = if show_album && contrib {
                 (width * 0.18).clamp(90.0, 260.0)
-            } else if show_album && opts.selectable {
-                (width * 0.22).clamp(100.0, 320.0)
             } else if show_album {
-                (width * 0.30).clamp(120.0, 380.0)
+                (width * 0.22).clamp(100.0, 320.0)
             } else {
                 0.0
             };
@@ -911,45 +897,6 @@ impl App {
             }
         };
         let contrib = show_by;
-
-        if opts.header {
-            let (hrect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-            let y = hrect.center().y;
-            let small = |ui: &mut egui::Ui, x: f32, text: &str, right: bool| {
-                let galley = ui.painter().layout_no_wrap(text.to_string(), theme::regular(12.0), p.weak);
-                let pos = if right {
-                    pos2(x - galley.size().x, y - galley.size().y / 2.0)
-                } else {
-                    pos2(x, y - galley.size().y / 2.0)
-                };
-                ui.painter().galley(pos, galley, p.weak);
-            };
-            {
-                let galley = ui.painter().layout_no_wrap("#".to_string(), theme::regular(12.0), p.weak);
-                let pos = pos2(num_x + num_w / 2.0 - galley.size().x / 2.0, y - galley.size().y / 2.0);
-                ui.painter().galley(pos, galley, p.weak);
-            }
-            small(ui, title_x, t("Título"), false);
-            if show_album {
-                small(ui, album_x, t("Álbum"), false);
-            }
-            if contrib {
-                small(ui, by_x, t("Añadida por"), false);
-            }
-            if show_date {
-                small(ui, date_x, t("Fecha"), false);
-            }
-            if opts.selectable {
-                small(ui, right_x, t("Duración"), false);
-            } else {
-                small(ui, right_x + right_w, t("Duración"), true);
-            }
-            ui.painter().line_segment(
-                [pos2(hrect.min.x + pad, hrect.max.y - 1.0), pos2(hrect.max.x - pad, hrect.max.y - 1.0)],
-                Stroke::new(1.0, p.border),
-            );
-            ui.add_space(4.0);
-        }
 
         let (rect, _) = ui.allocate_exact_size(vec2(width, n as f32 * row_h), Sense::hover());
         let clip = ui.clip_rect();
@@ -990,29 +937,25 @@ impl App {
             let mut pressing = false;
 
             // Número / indicador de reproducción
-            if !narrow {
-                let r = Rect::from_x_y_ranges(num_x..=num_x + num_w, y_range.clone());
-                if is_now {
-                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), GREEN, Icon::Play);
-                } else if hov {
-                    // El número se convierte en un botón de reproducir verde.
-                    let pr = ui.interact(Rect::from_center_size(r.center(), vec2(26.0, 26.0)), id.with("play"), Sense::click());
-                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), GREEN, Icon::Play);
-                    if pr.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    pressing = pr.is_pointer_button_down_on();
-                    if pr.clicked() {
-                        self.actions.push(Action::Play(opts.target(i, tracks, shuffle)));
-                    }
-                } else {
-                    let num = if opts.numbered {
-                        t.track_number.unwrap_or(i as u32 + 1)
-                    } else {
-                        i as u32 + 1
-                    };
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, num.to_string(), theme::regular(if big { 16.5 } else { 14.0 }), p.weak);
+            let r = Rect::from_x_y_ranges(num_x..=num_x + num_w, y_range.clone());
+            if is_now {
+                icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), GREEN, Icon::Play);
+            } else if hov {
+                // El número se convierte en un botón de reproducir verde.
+                let pr = ui.interact(Rect::from_center_size(r.center(), vec2(26.0, 26.0)), id.with("play"), Sense::click());
+                icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), GREEN, Icon::Play);
+                hand(&pr);
+                pressing = pr.is_pointer_button_down_on();
+                if pr.clicked() {
+                    self.actions.push(Action::Play(opts.target(i, tracks, shuffle)));
                 }
+            } else {
+                let num = if opts.numbered {
+                    t.track_number.unwrap_or(i as u32 + 1)
+                } else {
+                    i as u32 + 1
+                };
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, num.to_string(), theme::regular(if big { 16.5 } else { 14.0 }), p.weak);
             }
 
             if opts.show_cover {
@@ -1039,22 +982,17 @@ impl App {
                 let unplayable = t.is_playable == Some(false);
                 let color = if is_now { GREEN } else if hidden || unplayable { p.faint } else { p.text };
                 c.add(Label::new(RichText::new(&t.name).font(theme::regular(if big { 17.0 } else { 14.0 })).color(color)).truncate());
-                if narrow {
-                    let names = t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-                    c.add(Label::new(RichText::new(names).small().color(p.weak)).truncate());
-                } else {
-                    c.horizontal(|ui| {
-                        if t.explicit {
-                            ui.label(RichText::new("E ").small().strong().color(p.weak));
-                        }
-                        self.name_links(
-                            ui,
-                            t.artists.iter().map(|a| (a.name.as_str(), a.id.as_deref())),
-                            p.weak,
-                            Page::Artist,
-                        );
-                    });
-                }
+                c.horizontal(|ui| {
+                    if t.explicit {
+                        ui.label(RichText::new("E ").small().strong().color(p.weak));
+                    }
+                    self.name_links(
+                        ui,
+                        t.artists.iter().map(|a| (a.name.as_str(), a.id.as_deref())),
+                        p.weak,
+                        Page::Artist,
+                    );
+                });
             }
 
             if show_album {
@@ -1067,9 +1005,7 @@ impl App {
                             .truncate()
                             .sense(Sense::click()),
                     );
-                    if l.hovered() {
-                        c.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    hand(&l);
                     if let Some(id) = &a.id {
                         self.hover_prefetch(&l, &Page::Album(id.clone()));
                     }
@@ -1088,9 +1024,7 @@ impl App {
                     let mut c = child_in(ui, r, Layout::left_to_right(Align::Center));
                     c.set_width(by_w);
                     let l = c.add(Label::new(RichText::new(name).small().color(p.weak)).truncate().sense(Sense::click()));
-                    if l.hovered() {
-                        c.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    hand(&l);
                     if l.clicked() {
                         self.actions.push(Action::Go(Page::User(user)));
                     }
@@ -1114,9 +1048,7 @@ impl App {
                     let hr = ui.interact(Rect::from_center_size(hc, vec2(40.0, 40.0)), id.with("like"), Sense::click());
                     let color = if hr.hovered() && !liked { p.text } else { color };
                     icons::paint(ui.painter(), Rect::from_center_size(hc, vec2(BIG_HEART, BIG_HEART)), color, icon);
-                    if hr.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    hand(&hr);
                     if hr.clicked() {
                         self.actions.push(Action::Like(tid.clone(), !liked));
                     }
@@ -1133,7 +1065,7 @@ impl App {
                         }
                     }
                 }
-            } else if opts.selectable {
+            } else {
                 let r = Rect::from_x_y_ranges(right_x..=right_x + right_w, y_range);
                 let uri = t.uri.clone();
                 let is_sel = self.sel_list == list_id && self.sel.contains(&uri);
@@ -1148,9 +1080,7 @@ impl App {
                         let col = if cr.hovered() { p.text } else { p.weak };
                         ui.painter().circle_stroke(circle.center(), 9.0, Stroke::new(1.5, col));
                     }
-                    if cr.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    hand(&cr);
                     if cr.clicked() {
                         if self.sel_list != list_id {
                             self.sel.clear();
@@ -1201,38 +1131,6 @@ impl App {
                         }
                     }
                 }
-            } else {
-                let r = Rect::from_x_y_ranges(right_x..=right_x + right_w, y_range);
-                // Duración pegada a la derecha; a su izquierda, de izquierda a derecha: corazón
-                // (siempre), añadir a playlist y quitar de la cola (al pasar el ratón).
-                let g = ui.painter().layout_no_wrap(fmt_ms(t.duration_ms), theme::regular(12.0), p.weak);
-                ui.painter().galley(pos2(r.max.x - g.size().x, r.center().y - g.size().y / 2.0), g, p.weak);
-                // En paneles estrechos los botones de hover se superponen al final del título
-                // (con el fondo de la fila debajo) para no robarle sitio al texto.
-                let extra = if narrow && hov { 60.0 } else { 0.0 };
-                let area = Rect::from_min_max(pos2(r.min.x - extra, r.min.y), pos2(r.max.x - 50.0, r.max.y));
-                if extra > 0.0 {
-                    ui.painter().rect_filled(area.shrink2(vec2(0.0, 6.0)), CornerRadius::same(6), p.hover);
-                }
-                let mut c = child_in(ui, area, Layout::left_to_right(Align::Center));
-                c.spacing_mut().item_spacing.x = 2.0;
-                if let Some(id) = &t.id {
-                    let liked = self.liked_set.contains(id);
-                    let (icon, color) = if liked { (Icon::HeartFilled, GREEN) } else { (Icon::Heart, p.weak) };
-                    if icons::button(&mut c, icon, 28.0, color).clicked() {
-                        self.actions.push(Action::Like(id.clone(), !liked));
-                    }
-                    if hov {
-                        if icons::button(&mut c, Icon::PlusSquare, 28.0, p.weak).on_hover_text(crate::i18n::t("Añadir a playlist")).clicked() {
-                            self.open_add_dialog(vec![t.uri.clone()]);
-                        }
-                        if opts.editable_playlist == Some("queue") {
-                            if icons::button(&mut c, Icon::Close, 28.0, p.weak).on_hover_text(crate::i18n::t("Quitar de la cola")).clicked() {
-                                self.actions.push(Action::RemoveFromPlaylist { playlist_id: "queue".into(), uri: t.uri.clone() });
-                            }
-                        }
-                    }
-                }
             }
 
             if hov {
@@ -1244,12 +1142,7 @@ impl App {
                 resp
             };
             if resp.double_clicked() {
-                if list_id.starts_with("queue") {
-                    // Desde la cola: saltar dentro de lo que ya suena, sin cambiar el origen.
-                    self.play_from_queue(&t.uri, tracks, i);
-                } else {
-                    self.actions.push(Action::Play(opts.target(i, tracks, shuffle)));
-                }
+                self.actions.push(Action::Play(opts.target(i, tracks, shuffle)));
             } else if resp.clicked() {
                 self.selected = Some((list_id.to_string(), i));
             }
@@ -1341,9 +1234,7 @@ impl App {
                 icons::paint(ui.painter(), Rect::from_center_size(num_c, vec2(16.0, 16.0)), color, Icon::Play);
                 if hov {
                     let pr = ui.interact(Rect::from_center_size(num_c, vec2(30.0, 30.0)), id.with("play"), Sense::click());
-                    if pr.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    hand(&pr);
                     pressing = pr.is_pointer_button_down_on();
                     if pr.clicked() {
                         self.actions.push(Action::Play(opts.target(i, tracks, shuffle)));
@@ -1473,9 +1364,7 @@ impl App {
                     let col = if cr.hovered() { ink.strong } else { ink.dim };
                     ui.painter().circle_stroke(circle.center(), 9.0, Stroke::new(1.5, col));
                 }
-                if cr.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                hand(&cr);
                 if cr.clicked() {
                     if self.sel_list != list_id {
                         self.sel.clear();

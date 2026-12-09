@@ -7,6 +7,7 @@
 //! Los textos son blanco translúcido, así que toman el tono del fondo como en la referencia.
 
 use egui::{pos2, vec2, Color32, CornerRadius, Rect, Sense, Stroke};
+use crate::app::widgets::hand;
 
 use super::icons::{self, Icon};
 use super::library_masks as lm;
@@ -15,7 +16,7 @@ use super::widgets::{galley_truncated, text_on_baseline};
 use super::{Action, App, Page, PlayTarget};
 use crate::api::Req;
 use crate::i18n::t;
-use crate::model::{Episode, Show};
+use crate::model::{fmt_total, Episode, Show};
 
 // --- colores (blanco translúcido sobre el degradado)
 const STRONG: Color32 = Color32::from_rgba_premultiplied(230, 230, 230, 230);
@@ -111,16 +112,6 @@ fn short_date(iso: &str) -> String {
         format!("{d} {name}")
     } else {
         format!("{d} {name} {y}")
-    }
-}
-
-/// «2 h 15 min» o «54 min» (minutos truncados, como Spotify).
-fn duration(ms: u32) -> String {
-    let m = ms as u64 / 60_000;
-    if m >= 60 {
-        tr!("{} h {} min", m / 60, m % 60)
-    } else {
-        tr!("{} min", m)
     }
 }
 
@@ -236,9 +227,7 @@ impl App {
             WEAK
         };
         icons::paint_side(ui.painter(), c, side, color, icon);
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         r
     }
 
@@ -248,9 +237,7 @@ impl App {
         let fill = if r.hovered() { GREEN.lerp_to_gamma(Color32::WHITE, 0.12) } else { GREEN };
         ui.painter().circle_filled(c, d / 2.0, fill);
         icons::paint_side(ui.painter(), c, d * 0.42, Color32::BLACK, if playing { Icon::Pause } else { Icon::Play });
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         r
     }
 
@@ -440,9 +427,7 @@ impl App {
         painter.rect_filled(pill, CornerRadius::same((FOLLOW_H / 2.0) as u8), if r.hovered() { Color32::from_white_alpha(40) } else { FAINT });
         let tw = g.size().x - ink_left(&g);
         text_on_baseline(&painter, pos2(pill.center().x - tw / 2.0 - ink_left(&g), o.y + PILL_BASE), g, STRONG);
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         if r.clicked() {
             self.actions.push(Action::FollowShow(show.id.clone(), !followed));
         }
@@ -534,9 +519,7 @@ impl App {
         let fcol = if fr.hovered() { Color32::WHITE } else { WEAK };
         super::library::paint_lib_mask(&painter, "pod-filter", &lm::GROUP, icon_c, fcol);
         text_on_baseline(&painter, pos2(label_x - ink_left(&fl), o.y + TOOL_BASE), fl, fcol);
-        if fr.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&fr);
         egui::Popup::menu(&fr).show(|ui| {
             ui.set_min_width(200.0);
             for (i, f) in FILTERS.iter().enumerate() {
@@ -558,9 +541,7 @@ impl App {
         super::library::paint_lib_mask(&painter, "pod-sort", &lm::SORT, sort_c, scol);
         let sl = ink_left(&sg);
         text_on_baseline(&painter, pos2(sx - sl, o.y + TOOL_BASE), sg, scol);
-        if sr.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&sr);
         if sr.clicked() {
             self.show_sort_newest = !self.show_sort_newest;
         }
@@ -604,7 +585,7 @@ impl App {
             painter.circle_filled(pos2(r.max.x + 13.3, top + META_DY - 6.9), 1.6, WEAK);
             x = r.max.x + 24.5;
         }
-        let g = painter.layout_no_wrap(duration(e.duration_ms), theme::regular(META_FONT), WEAK);
+        let g = painter.layout_no_wrap(fmt_total(e.duration_ms as u64), theme::regular(META_FONT), WEAK);
         let gl = ink_left(&g);
         text_on_baseline(&painter, pos2(x - gl, top + META_DY), g, WEAK);
         // Descripción en una línea.
@@ -677,7 +658,7 @@ impl App {
                 self.actions.push(Action::Go(Page::Show(e.show_id.clone())));
             }
             let mut x = r.max.x;
-            for part in [e.release_date.as_deref().map(short_date).unwrap_or_default(), duration(e.duration_ms)] {
+            for part in [e.release_date.as_deref().map(short_date).unwrap_or_default(), fmt_total(e.duration_ms as u64)] {
                 if part.is_empty() {
                     continue;
                 }
@@ -738,9 +719,7 @@ impl App {
                     painter.circle_filled(pc, VIDEO_PLAY_D / 2.0, if vr.hovered() { Color32::WHITE } else { Color32::from_gray(238) });
                     icons::paint_side(&painter, pc + vec2(if playing { 0.0 } else { 2.0 }, 0.0), VIDEO_PLAY_D * 0.36, Color32::BLACK, if playing { Icon::Pause } else { Icon::Play });
                 }
-                if vr.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                hand(&vr);
                 let err = self.video.as_ref().and_then(|v| v.error());
                 let tip = match err {
                     Some(e) => tr!("El vídeo no se pudo cargar ({}); suena el audio", e),
@@ -839,8 +818,8 @@ mod tests {
     fn descripcion_duracion_y_fecha() {
         let t = html_text("<p>Sebastian is a comedian, &#34;The Pete&#34;.</p><p>www.sebastianlive.com</p><p></p>");
         assert_eq!(t, "Sebastian is a comedian, \"The Pete\".\n\nwww.sebastianlive.com");
-        assert_eq!(duration(2 * 3_600_000 + 15 * 60_000 + 59_000), "2 h 15 min");
-        assert_eq!(duration(54 * 60_000), "54 min");
+        assert_eq!(fmt_total(2 * 3_600_000 + 15 * 60_000 + 59_000), "2 h 15 min");
+        assert_eq!(fmt_total(54 * 60_000), "54 min");
         assert_eq!(short_date("2024-05-10"), "10 may 2024");
         assert_eq!(compact(955_500), "956K");
     }

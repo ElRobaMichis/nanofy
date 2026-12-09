@@ -3,6 +3,7 @@
 //! cuadrícula o en lista desplegable.
 
 use egui::{pos2, vec2, Align, Color32, CornerRadius, Label, Layout, Rect, RichText, Sense};
+use crate::app::widgets::hand;
 
 use super::icons::{self, Icon};
 use super::theme::{self, GREEN};
@@ -261,9 +262,7 @@ impl App {
             if selected {
                 underline = Some(Rect::from_min_max(pos2(x - 6.0, sep_y - 0.5), pos2(x + w + 9.0, sep_y + 1.5)));
             }
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
+            hand(&resp);
             if resp.clicked() {
                 self.artist_tab = i as u8;
             }
@@ -517,9 +516,7 @@ impl App {
             let g = ui.painter().layout_no_wrap(year.to_string(), theme::regular(13.0), CARD_DIM);
             text_on_baseline(ui.painter(), pos2(tx, card.min.y + 34.0 + rows * 19.0 + 4.0), g, CARD_DIM);
         }
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         if let Some(aid) = &al.id {
             self.hover_prefetch(&resp, &Page::Album(aid.clone()));
         }
@@ -825,7 +822,7 @@ impl App {
                             ui,
                             &format!("exp:{aid}"),
                             &tracks,
-                            RowOpts { show_cover: false, show_album: false, numbered: true, header: false, source: Source::Context(&uri2), editable_playlist: None, selectable: true, select: false, cols_w: None, big: false },
+                            RowOpts { show_cover: false, show_album: false, numbered: true, header: false, source: Source::Context(&uri2), editable_playlist: None, select: false, cols_w: None, big: false },
                         );
                         self.albums.insert(aid.clone(), album);
                     }

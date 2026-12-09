@@ -753,26 +753,28 @@ impl Api {
             }
             ui.send(Msg::Api(ApiResult { req, result }));
         }
-        for i in 0..WORKERS {
-            let rx = rx.clone();
-            let client = client.clone();
-            let ui = ui.clone();
-            std::thread::Builder::new()
-                .name(format!("nanofy-api-{i}"))
-                .stack_size(512 * 1024)
-                .spawn(move || loop {
-                    // Solo la espera está serializada; cada petición se ejecuta en paralelo.
-                    let req = {
-                        let guard = rx.lock().unwrap();
-                        guard.recv()
-                    };
-                    match req {
-                        Ok(req) => run(req, &client, &ui),
-                        Err(_) => break,
-                    }
-                })
-                .expect("no se pudo crear el hilo de la API");
+        /// `n` hilos `name-i` que se reparten las peticiones de `rx`: solo la espera está
+        /// serializada; cada petición se ejecuta en paralelo.
+        fn pool(name: &str, n: usize, rx: &Arc<Mutex<mpsc::Receiver<Req>>>, client: &Arc<Client>, ui: &UiTx) {
+            for i in 0..n {
+                let (rx, client, ui) = (rx.clone(), client.clone(), ui.clone());
+                std::thread::Builder::new()
+                    .name(format!("{name}-{i}"))
+                    .stack_size(512 * 1024)
+                    .spawn(move || loop {
+                        let req = {
+                            let guard = rx.lock().unwrap();
+                            guard.recv()
+                        };
+                        match req {
+                            Ok(req) => run(req, &client, &ui),
+                            Err(_) => break,
+                        }
+                    })
+                    .expect("no se pudo crear el hilo de la API");
+            }
         }
+        pool("nanofy-api", WORKERS, &rx, &client, &ui);
         {
             let client = client.clone();
             let ui = ui.clone();
@@ -817,44 +819,8 @@ impl Api {
                 })
                 .expect("no se pudo crear el hilo de la API");
         }
-        for i in 0..PAGE_WORKERS {
-            let rx = page_rx.clone();
-            let client = client.clone();
-            let ui = ui.clone();
-            std::thread::Builder::new()
-                .name(format!("nanofy-api-page-{i}"))
-                .stack_size(512 * 1024)
-                .spawn(move || loop {
-                    let req = {
-                        let guard = rx.lock().unwrap();
-                        guard.recv()
-                    };
-                    match req {
-                        Ok(req) => run(req, &client, &ui),
-                        Err(_) => break,
-                    }
-                })
-                .expect("no se pudo crear el hilo de la API");
-        }
-        for i in 0..INTERNAL_WORKERS {
-            let rx = internal_rx.clone();
-            let client = client.clone();
-            let ui = ui.clone();
-            std::thread::Builder::new()
-                .name(format!("nanofy-api-internal-{i}"))
-                .stack_size(512 * 1024)
-                .spawn(move || loop {
-                    let req = {
-                        let guard = rx.lock().unwrap();
-                        guard.recv()
-                    };
-                    match req {
-                        Ok(req) => run(req, &client, &ui),
-                        Err(_) => break,
-                    }
-                })
-                .expect("no se pudo crear el hilo de la API");
-        }
+        pool("nanofy-api-page", PAGE_WORKERS, &page_rx, &client, &ui);
+        pool("nanofy-api-internal", INTERNAL_WORKERS, &internal_rx, &client, &ui);
         {
             let client = client.clone();
             let ui = ui.clone();
@@ -1158,22 +1124,6 @@ impl Client {
         let until = (*self.cooldown_until.lock().unwrap())?;
         let now = crate::cache::now_secs();
         (until > now).then(|| until - now)
-    }
-
-    fn token(&self, write: bool) -> Result<(String, bool), String> {
-        if !write && !self.personal_cooled() {
-            if let Some(t) = self.web_personal.access_token()? {
-                return Ok((t, true));
-            }
-        }
-        if let Some(t) = self.web.access_token()? {
-            return Ok((t, true));
-        }
-        let session = self.session()?;
-        let token = self
-            .block(TIMEOUT_ITEM, session.login5().auth_token())
-            .map_err(|e| tr!("token: {}", e))?;
-        Ok((token.access_token, false))
     }
 
     /// Espera lo justo (si hace falta) para no superar el ritmo permitido de la Web API.

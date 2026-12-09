@@ -5,6 +5,7 @@
 //! escala que la biblioteca): la barra cae donde la de la biblioteca, así que se comparten.
 
 use std::collections::{HashMap, HashSet};
+use crate::app::widgets::hand;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -306,12 +307,6 @@ impl App {
         let st = style(ui.ctx());
         let painter = ui.painter().clone();
         let at = |x: f32, y: f32| pos2(o.x + x, o.y + y);
-        let hand = |ui: &egui::Ui, r: &egui::Response| {
-            if r.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-        };
-
         // Lista y cuadrícula.
         let grid = self.settings.liked_grid;
         let on = if grid { GRID_C } else { LIST_C };
@@ -319,8 +314,8 @@ impl App {
         painter.rect_filled(bg, CornerRadius::same(6), st.view_bg);
         let list_r = ui.interact(Rect::from_center_size(at(LIST_C.x, LIST_C.y), vec2(40.0, 40.0)), ui.id().with("liked_list"), Sense::click());
         let grid_r = ui.interact(Rect::from_center_size(at(GRID_C.x, GRID_C.y), vec2(40.0, 40.0)), ui.id().with("liked_grid"), Sense::click());
-        hand(ui, &list_r);
-        hand(ui, &grid_r);
+        hand(&list_r);
+        hand(&grid_r);
         let tone = |sel: bool, hov: bool| if sel { st.icon_on } else if hov { st.hover } else { st.icon };
         paint_mask(&painter, "list", &lm::LIST, px(&painter, o), tone(!grid, list_r.hovered()));
         paint_mask(&painter, "grid", &lm::GRID, px(&painter, o), tone(grid, grid_r.hovered()));
@@ -338,7 +333,7 @@ impl App {
         let text_w = g.size().x - ink - ink_right(&g);
         let sort_hit = Rect::from_min_max(at(157.0, 9.0), at(SORT_TEXT_X + text_w + 8.0, 50.0));
         let sort_r = ui.interact(sort_hit, ui.id().with("liked_sort"), Sense::click());
-        hand(ui, &sort_r);
+        hand(&sort_r);
         let hov = sort_r.hovered();
         let open = self.liked_sort_open;
         paint_mask(&painter, "sort", &lm::SORT, px(&painter, o), if open { st.icon_on } else if hov { st.hover } else { st.icon });
@@ -367,7 +362,7 @@ impl App {
         let ftext_x = filter_x + 20.0 + GAP_GROUP_TEXT;
         let filter_hit = Rect::from_min_max(at(filter_x - 8.0, 9.0), at(ftext_x + fa_w + 8.0, 50.0));
         let filter_r = ui.interact(filter_hit, ui.id().with("liked_filter"), Sense::click());
-        hand(ui, &filter_r);
+        hand(&filter_r);
         let hov = filter_r.hovered();
         // En blanco con un filtro puesto, como «Agrupar» con uno elegido.
         let active = filter.is_some() || self.liked_filter_open;
@@ -395,7 +390,7 @@ impl App {
             painter.rect_filled(field_bg, CornerRadius::same(6), st.field_bg);
         }
         let s_r = ui.interact(s_hit, ui.id().with("liked_search"), Sense::click());
-        hand(ui, &s_r);
+        hand(&s_r);
         let c = if open { st.icon_on } else if s_r.hovered() { st.hover } else { st.icon };
         paint_mask(&painter, "search", &lm::SEARCH, px(&painter, at(sdx, 0.0)), c);
         if s_r.on_hover_text(t("Buscar en Canciones que te gustan")).clicked() {
@@ -438,7 +433,7 @@ impl App {
             let left = right - w;
             let hit = Rect::from_min_max(pos2(left - 40.0, o.y + 9.0), pos2(right + 8.0, o.y + 50.0));
             let r = ui.interact(hit, ui.id().with("liked_dynamic"), Sense::click());
-            hand(ui, &r);
+            hand(&r);
             let hov = r.hovered();
             let bolt = if hov { Color32::from_rgb(110, 235, 160) } else { DYN_BOLT };
             paint_mask(&painter, "bolt", &km::BOLT, px(&painter, pos2(left, o.y)), bolt);
@@ -453,7 +448,7 @@ impl App {
         // «+»: crear playlist o carpeta, como en la biblioteca.
         let plus_hit = Rect::from_center_size(pos2(po.x + lm::PLUS.ox as f32 + 2.0 + 8.5, o.y + 29.0), vec2(40.0, 40.0));
         let plus_r = ui.interact(plus_hit, ui.id().with("liked_plus"), Sense::click());
-        hand(ui, &plus_r);
+        hand(&plus_r);
         paint_mask(&painter, "plus", &lm::PLUS, px(&painter, po), if plus_r.hovered() { st.hover } else { st.icon });
         let plus_r = plus_r.on_hover_text(t("Crear"));
         egui::Popup::menu(&plus_r).show(|ui| {

@@ -1,5 +1,4 @@
 //! Modelos de datos de la Web API de Spotify (deserialización tolerante) y tipos de la interfaz.
-#![allow(dead_code)]
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -147,12 +146,6 @@ pub fn join_artists(artists: &[ArtistRef]) -> String {
         s.push_str(&a.name);
     }
     s
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct PlaylistItem {
-    #[serde(default)]
-    pub track: Option<Track>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -365,18 +358,6 @@ impl Album {
     pub fn cover(&self, want: u32) -> Option<&str> {
         pick_image(&self.images, want)
     }
-    pub fn to_ref(&self) -> AlbumRef {
-        AlbumRef {
-            id: Some(self.id.clone()),
-            name: self.name.clone(),
-            uri: Some(self.uri.clone()),
-            images: self.images.clone(),
-            artists: self.artists.clone(),
-            release_date: self.release_date.clone(),
-            total_tracks: self.total_tracks,
-            album_type: self.album_type.clone(),
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -405,12 +386,6 @@ impl Artist {
     pub fn cover(&self, want: u32) -> Option<&str> {
         pick_image(&self.images, want)
     }
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct TopTracks {
-    #[serde(default)]
-    pub tracks: Vec<Track>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

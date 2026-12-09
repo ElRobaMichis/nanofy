@@ -9,6 +9,8 @@
 //! panel (barra) o de la tarjeta (cuadrícula).
 
 use std::cell::RefCell;
+use super::lyrics_panel::ink_left;
+use crate::app::widgets::hand;
 use std::collections::{HashMap, HashSet};
 
 use egui::{pos2, vec2, Color32, ColorImage, CornerRadius, Rect, Sense, TextureHandle, TextureOptions};
@@ -640,12 +642,6 @@ impl App {
         let st = style(ui.ctx());
         let painter = ui.painter().clone();
         let at = |x: f32, y: f32| pos2(o.x + x, o.y + y);
-        let hand = |ui: &egui::Ui, r: &egui::Response| {
-            if r.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-        };
-
         // Lista y cuadrícula: la elegida en blanco sobre su recuadro.
         let grid = self.settings.library_grid;
         let on = if grid { GRID_C } else { LIST_C };
@@ -653,8 +649,8 @@ impl App {
         painter.rect_filled(bg, CornerRadius::same(6), st.view_bg);
         let list_r = ui.interact(Rect::from_center_size(at(LIST_C.x, LIST_C.y), vec2(40.0, 40.0)), ui.id().with("lib_list"), Sense::click());
         let grid_r = ui.interact(Rect::from_center_size(at(GRID_C.x, GRID_C.y), vec2(40.0, 40.0)), ui.id().with("lib_grid"), Sense::click());
-        hand(ui, &list_r);
-        hand(ui, &grid_r);
+        hand(&list_r);
+        hand(&grid_r);
         let tone = |sel: bool, hov: bool| if sel { st.icon_on } else if hov { st.hover } else { st.icon };
         paint_mask(&painter, "list", &lm::LIST, px(&painter, o), tone(!grid, list_r.hovered()));
         paint_mask(&painter, "grid", &lm::GRID, px(&painter, o), tone(grid, grid_r.hovered()));
@@ -672,7 +668,7 @@ impl App {
         let text_w = g.size().x - ink - ink_right(&g);
         let sort_hit = Rect::from_min_max(at(157.0, 9.0), at(SORT_TEXT_X + text_w + 8.0, 50.0));
         let sort_r = ui.interact(sort_hit, ui.id().with("lib_sort"), Sense::click());
-        hand(ui, &sort_r);
+        hand(&sort_r);
         let hov = sort_r.hovered();
         paint_mask(&painter, "sort", &lm::SORT, px(&painter, o), if hov { st.hover } else { st.icon });
         text_on_baseline(&painter, at(SORT_TEXT_X - ink, BAR_BASE), g, if hov { st.hover } else { st.bar_text });
@@ -694,7 +690,7 @@ impl App {
         let gtext_x = group_x + 20.0 + GAP_GROUP_TEXT;
         let group_hit = Rect::from_min_max(at(group_x - 8.0, 9.0), at(gtext_x + ga_w + 8.0, 50.0));
         let group_r = ui.interact(group_hit, ui.id().with("lib_group"), Sense::click());
-        hand(ui, &group_r);
+        hand(&group_r);
         // En blanco con el menú abierto, agrupando o con un filtro (como en la referencia).
         let active = self.library_group_open || self.settings.library_grouped || kind != 0;
         let hov = group_r.hovered();
@@ -720,7 +716,7 @@ impl App {
             painter.rect_filled(field_bg, CornerRadius::same(6), st.field_bg);
         }
         let s_r = ui.interact(s_hit, ui.id().with("lib_search"), Sense::click());
-        hand(ui, &s_r);
+        hand(&s_r);
         let c = if open { st.icon_on } else if s_r.hovered() { st.hover } else { st.icon };
         paint_mask(&painter, "search", &lm::SEARCH, px(&painter, at(sdx, 0.0)), c);
         if s_r.on_hover_text(t("Buscar en Tu biblioteca")).clicked() {
@@ -756,7 +752,7 @@ impl App {
         let po = pos2(panel.max.x.round(), o.y);
         let plus_hit = Rect::from_center_size(pos2(po.x + lm::PLUS.ox as f32 + 2.0 + 8.5, o.y + 29.0), vec2(40.0, 40.0));
         let plus_r = ui.interact(plus_hit, ui.id().with("lib_plus"), Sense::click());
-        hand(ui, &plus_r);
+        hand(&plus_r);
         paint_mask(&painter, "plus", &lm::PLUS, px(&painter, po), if plus_r.hovered() { st.hover } else { st.icon });
         let plus_r = plus_r.on_hover_text(t("Crear"));
         egui::Popup::menu(&plus_r).show(|ui| {
@@ -865,9 +861,7 @@ impl App {
         let w = g.size().x;
         let rect = Rect::from_min_size(at, vec2(30.0 + w, 30.0));
         let r = ui.interact(rect, ui.id().with("lib_folder_back"), Sense::click());
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         super::icons::paint(ui.painter(), Rect::from_center_size(pos2(at.x + 10.0, at.y + 15.0), vec2(20.0, 20.0)), if r.hovered() { st.title } else { st.icon }, Icon::ArrowLeft);
         text_on_baseline(ui.painter(), pos2(at.x + 28.0, at.y + 22.0), g, st.title);
         if r.on_hover_text(t("Volver a Tu biblioteca")).clicked() {
@@ -1186,9 +1180,7 @@ impl App {
                 // «Agrupar» y su interruptor (toda la fila lo cambia).
                 let row = Rect::from_min_max(at(8.0, GM_LINE_Y + 6.0), at(GM_W - 8.0, GM_H - 6.0));
                 let r = ui.interact(row, egui::Id::new("library_group_switch"), Sense::click());
-                if r.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                hand(&r);
                 let g = painter.layout_no_wrap(t("Agrupar").into(), theme::semilight(GM_GROUP_FONT), text_on);
                 let lead = ink_left(&g);
                 text_on_baseline(&painter, pos2(rect.min.x + GM_TEXT_X - lead, rect.min.y + GM_GROUP_BASE), g, text_on);
@@ -1218,15 +1210,6 @@ impl App {
             self.library_group_open = false;
         }
     }
-}
-
-/// Lo que hay a la izquierda de la tinta del primer glifo de `g` (su margen dentro del galley).
-fn ink_left(g: &egui::Galley) -> f32 {
-    g.rows
-        .first()
-        .and_then(|r| r.row.glyphs.first())
-        .map(|gl| gl.uv_rect.offset.x.max(0.0) + gl.pos.x)
-        .unwrap_or(0.0)
 }
 
 /// Lo que hay a la derecha de la tinta del último glifo de `g`.

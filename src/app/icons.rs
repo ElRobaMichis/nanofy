@@ -4,6 +4,7 @@
 //! blanca con transparencia: el color sale del tinte y se pinta a escala 1:1, nítido.
 
 use std::cell::RefCell;
+use crate::app::widgets::hand;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
@@ -27,7 +28,6 @@ pub enum Icon {
     History,
     Library,
     Play,
-    #[allow(dead_code)]
     Pause,
     Prev,
     Next,
@@ -45,13 +45,9 @@ pub enum Icon {
     QueueList,
     /// Letra: líneas de texto y una nota.
     Lyrics,
-    #[allow(dead_code)]
-    Mic,
     Podcast,
     Devices,
     Headphones,
-    #[allow(dead_code)]
-    ThumbsUp,
     Camera,
     Refresh,
     /// Retroceder 15 s (episodios).
@@ -66,13 +62,8 @@ pub enum Icon {
     Settings,
     Grid,
     List,
-    #[allow(dead_code)]
-    Back,
-    #[allow(dead_code)]
-    Forward,
     Close,
     Check,
-    #[allow(dead_code)]
     People,
     Share,
     Hourglass,
@@ -84,8 +75,6 @@ pub enum Icon {
     Sort,
     Filter,
     Episode,
-    #[allow(dead_code)]
-    Sliders,
     Eye,
     EyeOff,
     DragHandle,
@@ -533,11 +522,6 @@ fn build(icon: Icon, d: &mut Draw) {
             d.line((22.3, 6.0), (22.3, 18.6));
             d.ring((19.65, 18.6), 2.65);
         }
-        Icon::Mic => {
-            d.rrect((9.0, 3.0), (15.0, 13.6), 3.0);
-            d.arc((12.0, 10.6), 6.2, 0.0, 180.0);
-            d.line((12.0, 16.8), (12.0, 21.0));
-        }
         Icon::Podcast => {
             // Líneas de texto y un micrófono, como «transcribir».
             d.line((3.0, 8.0), (7.6, 8.0));
@@ -560,14 +544,6 @@ fn build(icon: Icon, d: &mut Draw) {
             d.arc((12.0, 13.0), 8.2, 160.0, 380.0);
             d.rpoly(&[(4.5, 14.3), (7.3, 13.8), (8.5, 19.6), (5.7, 20.1)], 1.3, true);
             d.rpoly(&[(19.5, 14.3), (16.7, 13.8), (15.5, 19.6), (18.3, 20.1)], 1.3, true);
-        }
-        Icon::ThumbsUp => {
-            d.rpoly(&[(3.6, 10.6), (7.4, 10.6), (7.4, 20.4), (3.6, 20.4)], 0.6, true);
-            d.stroke(rounded_each(
-                &[(7.4, 20.4), (7.4, 10.6), (10.9, 4.0), (12.6, 4.5), (13.2, 6.3), (12.5, 9.6), (18.8, 9.6), (20.4, 11.4), (18.6, 19.4), (17.2, 20.4)],
-                &[0.6, 0.6, 1.0, 1.0, 0.8, 0.6, 1.0, 1.0, 1.0, 0.8],
-                true,
-            ));
         }
         Icon::Camera => {
             d.rrect((3.0, 7.2), (21.0, 19.6), 1.2);
@@ -651,8 +627,6 @@ fn build(icon: Icon, d: &mut Draw) {
                 d.line((8.8, y), (20.0, y));
             }
         }
-        Icon::Back => d.poly(&[(15.0, 5.0), (8.0, 12.0), (15.0, 19.0)]),
-        Icon::Forward => d.poly(&[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
         Icon::Close => {
             d.line((6.0, 6.0), (18.0, 18.0));
             d.line((18.0, 6.0), (6.0, 18.0));
@@ -709,19 +683,6 @@ fn build(icon: Icon, d: &mut Draw) {
         Icon::Episode => {
             d.rrect((3.0, 5.0), (21.0, 19.0), 3.2);
             d.fill(&[(10.0, 8.8), (15.6, 12.0), (10.0, 15.2)], 1.0);
-        }
-        Icon::Sliders => {
-            // Dos interruptores: «⊂ ○» arriba y «○ ⊃» abajo.
-            let mut top = vec![pos2(13.4, 4.6)];
-            top.extend(arc_pts(pos2(6.8, 7.0), 2.4, 270.0, 90.0));
-            top.push(pos2(13.4, 9.4));
-            d.stroke(top);
-            d.ring((17.6, 7.0), 2.4);
-            let mut bottom = vec![pos2(10.6, 14.6)];
-            bottom.extend(arc_pts(pos2(17.2, 17.0), 2.4, -90.0, 90.0));
-            bottom.push(pos2(10.6, 19.4));
-            d.stroke(bottom);
-            d.ring((6.4, 17.0), 2.4);
         }
         Icon::Eye => {
             // Referencia (rejilla de 28): almendra de 23,5 de ancho y el iris relleno.
@@ -1018,10 +979,8 @@ fn svg_source(icon: Icon) -> Option<&'static str> {
         Icon::Queue => include_str!("../../assets/icons/queue.svg"),
         Icon::AddToQueue => include_str!("../../assets/icons/add_to_queue.svg"),
         Icon::Lyrics => include_str!("../../assets/icons/lyrics.svg"),
-        Icon::Mic => include_str!("../../assets/icons/karaoke.svg"),
         Icon::Podcast => include_str!("../../assets/icons/podcast.svg"),
         Icon::Devices => include_str!("../../assets/icons/device.svg"),
-        Icon::ThumbsUp => include_str!("../../assets/icons/upvote.svg"),
         Icon::Camera => include_str!("../../assets/icons/camera.svg"),
         Icon::CheckCircle => include_str!("../../assets/icons/check_filled.svg"),
         Icon::Person => include_str!("../../assets/icons/user.svg"),
@@ -1032,8 +991,6 @@ fn svg_source(icon: Icon) -> Option<&'static str> {
         Icon::Settings => include_str!("../../assets/icons/settings.svg"),
         Icon::Grid => include_str!("../../assets/icons/grid.svg"),
         Icon::List => include_str!("../../assets/icons/list.svg"),
-        Icon::Back => include_str!("../../assets/icons/left.svg"),
-        Icon::Forward => include_str!("../../assets/icons/right.svg"),
         Icon::ChevronRight => include_str!("../../assets/icons/right.svg"),
         Icon::ChevronDown => include_str!("../../assets/icons/down.svg"),
         Icon::ChevronUp => include_str!("../../assets/icons/up.svg"),
@@ -1048,7 +1005,6 @@ fn svg_source(icon: Icon) -> Option<&'static str> {
         Icon::BookmarkFilled => include_str!("../../assets/icons/save_filled.svg"),
         Icon::Sort => include_str!("../../assets/icons/sort.svg"),
         Icon::Filter => include_str!("../../assets/icons/filter.svg"),
-        Icon::Sliders => include_str!("../../assets/icons/adjust.svg"),
         Icon::Eye => include_str!("../../assets/icons/show.svg"),
         Icon::EyeOff => include_str!("../../assets/icons/show_filled.svg"),
         Icon::DragHandle => include_str!("../../assets/icons/move2.svg"),
@@ -1180,8 +1136,6 @@ fn svg_small(icon: Icon) -> Option<&'static str> {
         Icon::PlusCircle => include_str!("../../assets/icons/small/add.svg"),
         Icon::PlusSquare => include_str!("../../assets/icons/small/add_to_playlist.svg"),
         Icon::More => include_str!("../../assets/icons/small/more.svg"),
-        Icon::Back => include_str!("../../assets/icons/small/left.svg"),
-        Icon::Forward => include_str!("../../assets/icons/small/right.svg"),
         Icon::ChevronRight => include_str!("../../assets/icons/small/right.svg"),
         Icon::ChevronDown => include_str!("../../assets/icons/small/down.svg"),
         Icon::ChevronUp => include_str!("../../assets/icons/small/up.svg"),
@@ -1411,9 +1365,7 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) -> egui:
 pub fn round_button(ui: &mut egui::Ui, icon: Icon, size: f32, fill: Color32, fg: Color32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let fill = if resp.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill };
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
+    hand(&resp);
     ui.painter().circle_filled(rect.center(), size / 2.0, fill);
     if icon == Icon::Play {
         paint_play(ui.painter(), rect.center(), size * 0.275, fg);
@@ -1463,13 +1415,6 @@ fn play_points(c: Pos2, h: f32) -> Vec<Pos2> {
     pts
 }
 
-#[allow(dead_code)]
-/// Icono estático (sin interacción) del tamaño dado.
-pub fn show(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    paint(ui.painter(), rect.shrink(size * 0.12), color, icon);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1498,12 +1443,12 @@ mod tests {
         Icon::Home, Icon::Search, Icon::Heart, Icon::HeartFilled, Icon::Pin, Icon::PinFilled, Icon::Playlist,
         Icon::PlaylistItem, Icon::Album, Icon::Artist, Icon::History, Icon::Library, Icon::Play, Icon::Pause,
         Icon::Prev, Icon::Next, Icon::Shuffle, Icon::Repeat, Icon::RepeatOne, Icon::Volume, Icon::Mute,
-        Icon::Queue, Icon::AddToQueue, Icon::QueueList, Icon::Lyrics, Icon::Mic, Icon::Podcast, Icon::Devices, Icon::Headphones,
-        Icon::ThumbsUp, Icon::Camera, Icon::Refresh, Icon::Replay15, Icon::Forward15, Icon::CheckCircle, Icon::Person,
+        Icon::Queue, Icon::AddToQueue, Icon::QueueList, Icon::Lyrics, Icon::Podcast, Icon::Devices, Icon::Headphones,
+        Icon::Camera, Icon::Refresh, Icon::Replay15, Icon::Forward15, Icon::CheckCircle, Icon::Person,
         Icon::Plus, Icon::PlusSquare, Icon::More,
-        Icon::Settings, Icon::Grid, Icon::List, Icon::Back, Icon::Forward, Icon::Close, Icon::Check,
+        Icon::Settings, Icon::Grid, Icon::List, Icon::Close, Icon::Check,
         Icon::People, Icon::Share, Icon::Hourglass, Icon::Download, Icon::Minus, Icon::PlusCircle,
-        Icon::Bookmark, Icon::BookmarkFilled, Icon::Sort, Icon::Filter, Icon::Episode, Icon::Sliders, Icon::Eye,
+        Icon::Bookmark, Icon::BookmarkFilled, Icon::Sort, Icon::Filter, Icon::Episode, Icon::Eye,
         Icon::EyeOff, Icon::DragHandle, Icon::Folder, Icon::Book,
         Icon::NewTab, Icon::Trash, Icon::Edit, Icon::Keyboard, Icon::ChevronRight,
         Icon::ChevronDown, Icon::HomeFilled, Icon::Customize, Icon::ArrowLeft, Icon::ArrowRight,

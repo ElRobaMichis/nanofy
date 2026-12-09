@@ -8,6 +8,8 @@
 //! para quitarla. Abajo, el interruptor de la reproducción automática.
 
 use std::time::Duration;
+use super::lyrics_panel::ink_left;
+use crate::app::widgets::hand;
 
 use egui::{pos2, vec2, Color32, CornerRadius, Pos2, Rect, Sense};
 
@@ -238,11 +240,6 @@ fn glass(painter: &egui::Painter, rect: Rect, ink: &Ink) {
         }));
     }
     painter.rect_filled(rect, CornerRadius::same(RADIUS), ink.glass);
-}
-
-/// Donde empieza la tinta del primer carácter de un texto (para alinear tinta, no cajas).
-fn ink_left(g: &egui::Galley) -> f32 {
-    g.rows.first().and_then(|r| r.row.glyphs.first()).map(|gl| gl.uv_rect.offset.x.max(0.0) + gl.pos.x).unwrap_or(0.0)
 }
 
 /// Texto con su tinta desde `x` y la línea base en `base`; devuelve su rectángulo.
@@ -597,9 +594,7 @@ impl App {
         let resp = ui
             .interact(hit, egui::Id::new("queue_autoplay"), Sense::click())
             .on_hover_text(t("Al acabarse lo que suena, sigue con canciones parecidas"));
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         painter.rect_filled(track, CornerRadius::same(13), ink.track);
         let t = ui.ctx().animate_bool_with_time(egui::Id::new("queue_autoplay_knob"), on, 0.12);
         let kx = track.min.x + KNOB_OFF + (KNOB_ON - KNOB_OFF) * t;

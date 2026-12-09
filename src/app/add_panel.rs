@@ -6,6 +6,7 @@
 //! encima de él; desde cualquier otro sitio, en el centro de la ventana.
 
 use std::collections::HashSet;
+use crate::app::widgets::hand;
 
 use egui::{pos2, vec2, Color32, CornerRadius, Rect, Sense, Stroke};
 
@@ -357,9 +358,7 @@ impl App {
                 painter.line_segment([at(0.0, FOOT_LINE), at(W, FOOT_LINE)], Stroke::new(1.0, ink.line));
                 let cancel_hit = Rect::from_min_max(at(22.0, DONE[1]), at(DONE[0] - 14.0, DONE[3]));
                 let cr = ui.interact(cancel_hit, egui::Id::new("add_panel_cancel"), Sense::click());
-                if cr.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                hand(&cr);
                 let cc = if cr.hovered() { ink.text } else { ink.cancel };
                 let g = painter.layout_no_wrap(t("Cancelar").into(), theme::semilight(FOOT_FONT), cc);
                 text_on_baseline(&painter, at(CANCEL_X - lead(&g), FOOT_BASE), g, cc);
@@ -368,9 +367,7 @@ impl App {
                 }
                 let db = Rect::from_min_max(at(DONE[0], DONE[1]), at(DONE[2], DONE[3]));
                 let dr = ui.interact(db, egui::Id::new("add_panel_done"), Sense::click());
-                if dr.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                hand(&dr);
                 let green = if dr.hovered() { GREEN.lerp_to_gamma(Color32::WHITE, 0.12) } else { GREEN };
                 painter.rect_filled(db, CornerRadius::same(7), green);
                 let n = d.selected.len();

@@ -2,6 +2,7 @@
 //! actualización).
 
 use egui::{vec2, Align, Button, Color32, Label, Layout, RichText, Sense};
+use crate::app::widgets::hand;
 
 use super::icons::{self, Icon};
 use super::theme;
@@ -509,9 +510,7 @@ impl App {
     pub(super) fn small_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
         let p = theme::palette(ui.ctx());
         let r = ui.add(Button::new(RichText::new(text).small().color(p.weak)).frame(false));
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         r
     }
 

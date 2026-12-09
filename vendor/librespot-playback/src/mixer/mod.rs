@@ -34,11 +34,6 @@ impl VolumeGetter for NoOpVolume {
 pub mod softmixer;
 use self::softmixer::SoftMixer;
 
-#[cfg(feature = "alsa-backend")]
-pub mod alsamixer;
-#[cfg(feature = "alsa-backend")]
-use self::alsamixer::AlsaMixer;
-
 #[derive(Debug, Clone)]
 pub struct MixerConfig {
     pub device: String,
@@ -66,8 +61,6 @@ fn mk_sink<M: Mixer + 'static>(config: MixerConfig) -> Result<Arc<dyn Mixer>, Er
 
 pub const MIXERS: &[(&str, MixerFn)] = &[
     (SoftMixer::NAME, mk_sink::<SoftMixer>), // default goes first
-    #[cfg(feature = "alsa-backend")]
-    (AlsaMixer::NAME, mk_sink::<AlsaMixer>),
 ];
 
 pub fn find(name: Option<&str>) -> Option<MixerFn> {

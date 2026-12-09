@@ -17,8 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "passthrough-decoder")]
-use crate::decoder::PassthroughDecoder;
 use crate::{
     audio::{AudioDecrypt, AudioFetchParams, AudioFile, AudioFileError, StreamLoaderController},
     audio_backend::{Sink, out_queue},
@@ -1985,15 +1983,7 @@ impl PlayerTrackLoader {
                 hint.mime_type(mime_type);
             }
 
-            #[cfg(feature = "passthrough-decoder")]
-            let decoder_type = if self.config.passthrough {
-                PassthroughDecoder::new(audio_file, format).map(|x| Box::new(x) as Decoder)
-            } else {
-                symphonia_decoder(audio_file, hint)
-            };
-
-            #[cfg(not(feature = "passthrough-decoder"))]
-            let decoder_type = { symphonia_decoder(audio_file, hint) };
+            let decoder_type = symphonia_decoder(audio_file, hint);
 
             let normalisation_data = normalisation_data.unwrap_or_else(|| {
                 warn!("Unable to get normalisation data, continuing with defaults.");

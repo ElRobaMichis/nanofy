@@ -1,6 +1,7 @@
 //! Barra superior (pestañas y búsqueda), biblioteca lateral y reproductor flotante.
 
 use std::time::{Duration, Instant};
+use crate::app::widgets::hand;
 
 use egui::{pos2, vec2, Align, Color32, CornerRadius, Label, Layout, Rect, RichText, Sense, UiBuilder};
 use librespot_playback::player::LoadFailure;
@@ -36,9 +37,7 @@ impl App {
             icons::paint_side(ui.painter(), pos2(x0 + 41.5, cy), 27.0, st.icon_of(color), Icon::Library);
             let g = ui.painter().layout_no_wrap(t("Tu biblioteca").into(), theme::regular(TOP_FONT), color);
             text_on_baseline(ui.painter(), pos2(x0 + 72.0, cy + 6.0), g, color);
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
+            hand(&resp);
             if resp.clicked() {
                 // Siempre a la raíz de la biblioteca, también desde dentro de una carpeta.
                 self.library_folder = None;
@@ -55,9 +54,7 @@ impl App {
         let gr = ui.interact(gear.expand(4.0), ui.id().with("top_gear"), Sense::click()).on_hover_text(t("Ajustes (Ctrl+,)"));
         let gear_color = st.color(page == Page::Settings, gr.hovered());
         icons::paint(ui.painter(), gear, st.icon_of(gear_color), Icon::Settings);
-        if gr.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&gr);
         if gr.clicked() {
             self.draft = self.settings.clone();
             self.go_main(Page::Settings);
@@ -173,9 +170,7 @@ impl App {
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial, theme::bold(15.0), p.text);
             }
         }
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         let logged = self.logged_in();
         if resp.clicked() {
             if let Some(id) = self.my_id().map(|s| s.to_string()) {
@@ -207,9 +202,7 @@ impl App {
         icons::paint(ui.painter(), Rect::from_center_size(ic, vec2(size, size)), st.icon_of(color), icon);
         let g = ui.painter().layout_no_wrap(text.to_string(), theme::regular(TOP_FONT), color);
         text_on_baseline(ui.painter(), pos2(c.x + 31.0, c.y + 6.0), g, color);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         resp
     }
 
@@ -258,9 +251,7 @@ impl App {
             icons::paint(ui.painter(), Rect::from_center_size(c, vec2(14.0, 14.0)), xc, Icon::Close);
             close = cr.clicked();
         }
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         (resp, close)
     }
 
@@ -567,9 +558,7 @@ impl App {
         icons::paint_side(ui.painter(), pos2(rect.min.x + 37.0, c), SIDE_ICON, icon_color, icon);
         let g = galley_truncated(ui.painter(), text, theme::regular(SIDE_FONT), color, (w - 67.0 - 44.0).max(20.0));
         text_on_baseline(ui.painter(), pos2(rect.min.x + 67.0, c + 7.0), g, color);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         resp
     }
 
@@ -592,9 +581,7 @@ impl App {
             resp.clone().on_hover_text(t("Playlist dinámica: se pone al día sola con tus canciones que te gustan"));
         }
         text_on_baseline(ui.painter(), pos2(rect.min.x + SIDE_CHILD_TEXT_X, c + 5.0), g, color);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         resp
     }
 
@@ -752,9 +739,7 @@ impl App {
     fn play_button(&mut self, ui: &mut egui::Ui, c: egui::Pos2, st: &BarStyle) {
         let rect = Rect::from_center_size(c, vec2(42.0, 42.0));
         let resp = ui.interact(rect, ui.id().with("bar_play"), Sense::click()).on_hover_text(t("Reproducir / pausar (Espacio)"));
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         let loading = self.player.state == PlayState::Loading;
         let fill = if loading { st.loading } else { GREEN };
         let fill = if resp.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill };
@@ -949,9 +934,7 @@ impl App {
         }
         self.cover_in(ui, np.cover_url.as_deref(), cover, COVER_RADIUS);
         let r = ui.interact(cover, ui.id().with("np_cover"), Sense::click());
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&r);
         // Lo que suena de verdad (formato, salida, normalización): en el globo de la portada.
         let r = match self.player.local_audio() {
             Some(info) if r.hovered() => {
@@ -1004,9 +987,7 @@ impl App {
                 continue;
             }
             let resp = ui.interact(rect, ui.id().with(("np_line", i)), Sense::click());
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
+            hand(&resp);
             if i == 1 {
                 if np.artists.len() == 1 {
                     if resp.clicked() {

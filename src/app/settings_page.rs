@@ -9,6 +9,7 @@
 //! Medidas del mockup (1.png, el panel empieza en x 6): todo relativo al borde del panel.
 
 use std::collections::HashMap;
+use crate::app::widgets::hand;
 use std::sync::mpsc;
 
 use egui::text::LayoutJob;
@@ -555,9 +556,7 @@ impl App {
                 if selected {
                     underline = Some(Rect::from_min_max(pos2(x - 6.0, sep_y - 0.5), pos2(x + w + 6.0, sep_y + 1.5)));
                 }
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                hand(&resp);
                 if resp.clicked() {
                     self.settings_ui.open_tab(i as u8);
                     if i == 1 {
@@ -1115,9 +1114,7 @@ impl App {
                 let g = galley_truncated(&painter, label, theme::regular(14.5), k.control_text, DROP_W - 52.0);
                 text_on_baseline(&painter, pos2(rect.min.x + 15.0, cy + 5.2), g, k.control_text);
                 icons::paint(&painter, Rect::from_center_size(pos2(rect.max.x - 19.0, cy), vec2(16.0, 16.0)), k.icon, if open { Icon::ChevronUp } else { Icon::ChevronDown });
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                hand(&resp);
                 resp.clicked().then_some(Event::OpenDrop(*which))
             }
             Ctl::Slider { frac, value } => {
@@ -1505,9 +1502,7 @@ impl App {
             let color = if selected { k.row } else { k.sub };
             let g = painter.layout_no_wrap(names[i].to_string(), theme::regular(14.5), color);
             text_on_baseline(&painter, pos2(card.center().x - g.size().x / 2.0, card.max.y + 21.0), g, color);
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
+            hand(&resp);
             if resp.clicked() && !selected {
                 out = Some(Event::Choose(i));
             }

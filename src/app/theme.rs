@@ -13,7 +13,6 @@ pub const RED: Color32 = Color32::from_rgb(240, 90, 90);
 pub const BLUE: Color32 = Color32::from_rgb(70, 140, 255);
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub struct Palette {
     pub dark: bool,
     /// Fondo de la ventana (detrás de las tarjetas).

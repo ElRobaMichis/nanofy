@@ -2599,7 +2599,6 @@ dependencies = [
  "rand 0.9.5",
  "rand_distr",
  "rodio",
- "shell-words",
  "symphonia",
  "thiserror 2.0.20",
  "tokio",
@@ -2767,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "nanofy"
-version = "1.38.2"
+version = "1.38.3"
 dependencies = [
  "base64 0.22.1",
  "directories",
@@ -4439,12 +4438,6 @@ checksum = "7ea5b41c9427b56caa7b808cb548a04fb50bb5b9e98590b53f28064ff4174561"
 dependencies = [
  "byteorder",
 ]
-
-[[package]]
-name = "shell-words"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "shlex"

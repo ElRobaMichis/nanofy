@@ -81,7 +81,6 @@ pub struct Spawn<'a> {
 
 pub struct Process {
     child: Child,
-    pub pid: u32,
     data: PathBuf,
 }
 
@@ -113,7 +112,6 @@ impl Process {
             .stderr(Stdio::piped());
         super::install::no_window(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-        let pid = child.id();
         tie_to_us(&child);
         let log = Arc::new(Mutex::new(LogFile::open(s.log)));
         let on_fact = Arc::new(on_fact);
@@ -141,7 +139,7 @@ impl Process {
                 }
             });
         }
-        Ok(Self { child, pid, data: s.data.to_path_buf() })
+        Ok(Self { child, data: s.data.to_path_buf() })
     }
 
     /// Espera a que Soloist publique el puerto de su WebSocket (`ws.port`).

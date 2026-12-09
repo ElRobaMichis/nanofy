@@ -8,6 +8,7 @@
 //! derecho): las filas de la canción, sin las del reproductor, junto al botón o al puntero.
 
 use egui::{pos2, vec2, Color32, CornerRadius, Pos2, Rect, Sense};
+use crate::app::widgets::hand;
 
 use super::icons::{self, Icon};
 use super::library::{paint_mask, px};
@@ -366,9 +367,7 @@ impl App {
                     let sub_open = *sub == Some(k);
                     if *on && (r.hovered() || sub_open) {
                         painter.rect_filled(row, CornerRadius::same(4), ink.hover);
-                        if r.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
+                        hand(&r);
                     }
                     // Al pasar por una fila con submenú se abre; por otra, se cierra.
                     if r.hovered() {

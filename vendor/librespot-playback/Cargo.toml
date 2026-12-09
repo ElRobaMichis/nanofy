@@ -27,27 +27,14 @@ license = "MIT"
 repository = "https://github.com/librespot-org/librespot"
 
 [features]
-alsa-backend = ["dep:alsa"]
 default = [
     "rodio-backend",
     "native-tls",
 ]
-gstreamer-backend = [
-    "dep:gstreamer",
-    "dep:gstreamer-app",
-    "dep:gstreamer-audio",
-]
-jackaudio-backend = ["dep:jack"]
 native-tls = [
     "librespot-core/native-tls",
     "librespot-audio/native-tls",
     "librespot-metadata/native-tls",
-]
-passthrough-decoder = ["dep:ogg"]
-portaudio-backend = ["dep:portaudio-rs"]
-pulseaudio-backend = [
-    "dep:libpulse-binding",
-    "dep:libpulse-simple-binding",
 ]
 rodio-backend = [
     "dep:cpal",
@@ -67,15 +54,10 @@ rustls-tls-webpki-roots = [
     "librespot-audio/rustls-tls-webpki-roots",
     "librespot-metadata/rustls-tls-webpki-roots",
 ]
-sdl-backend = ["dep:sdl2"]
 
 [lib]
 name = "librespot_playback"
 path = "src/lib.rs"
-
-[dependencies.alsa]
-version = "0.10"
-optional = true
 
 [dependencies.cpal]
 version = "0.16"
@@ -87,32 +69,6 @@ version = "1.2.2"
 [dependencies.futures-util]
 version = "0.3"
 features = ["std"]
-default-features = false
-
-[dependencies.gstreamer]
-version = "0.24"
-optional = true
-
-[dependencies.gstreamer-app]
-version = "0.24"
-optional = true
-
-[dependencies.gstreamer-audio]
-version = "0.24"
-optional = true
-
-[dependencies.jack]
-version = "0.13"
-optional = true
-
-[dependencies.libpulse-binding]
-version = "2"
-optional = true
-default-features = false
-
-[dependencies.libpulse-simple-binding]
-version = "2"
-optional = true
 default-features = false
 
 [dependencies.librespot-audio]
@@ -130,16 +86,8 @@ default-features = false
 [dependencies.log]
 version = "0.4"
 
-[dependencies.ogg]
-version = "0.9"
-optional = true
-
 [dependencies.portable-atomic]
 version = "1"
-
-[dependencies.portaudio-rs]
-version = "0.3"
-optional = true
 
 [dependencies.rand]
 version = "0.9"
@@ -154,13 +102,6 @@ version = "0.21"
 features = ["playback"]
 optional = true
 default-features = false
-
-[dependencies.sdl2]
-version = "0.38"
-optional = true
-
-[dependencies.shell-words]
-version = "1.1"
 
 [dependencies.symphonia]
 version = "0.5"

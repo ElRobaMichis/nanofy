@@ -185,7 +185,6 @@ pub enum Cmd {
     Preload(String),
     /// Al abrir: trae en pausa la última sesión de la cuenta guardada en Spotify (contexto,
     /// canción, posición, aleatorio, repetición y cola), como hace la app oficial.
-    #[allow(dead_code)]
     ResumeSession,
     /// `index` junto a `track_uri`: la fila pulsada en la lista sin filtrar, que Spirc usa solo si
     /// en esa posición del contexto está justo esa canción (ver `LoadRequestOptions::fallback_index`).
@@ -306,7 +305,6 @@ pub enum Event {
     /// participante, para mostrarla en la interfaz en lugar de la cola local de la cuenta.
     JamQueue {
         current: String,
-        context: String,
         next: Vec<String>,
     },
     /// Formato, calidad y normalización de lo que suena aquí (al empezar cada canción y al
@@ -2247,7 +2245,7 @@ fn map_event(ev: PlayerEvent) -> Option<Event> {
         }
         ShuffleChanged { shuffle } => Event::Shuffle(shuffle),
         RepeatChanged { context, track } => Event::Repeat { context, track },
-        JamQueue { current, context, next } => Event::JamQueue { current, context, next },
+        JamQueue { current, next, .. } => Event::JamQueue { current, next },
         AudioFormat { track_id, source, normalisation_db, album_gain, gain_data, .. } => {
             Event::AudioFormat(audio_info(&track_id, source, normalisation_db, album_gain, gain_data))
         }

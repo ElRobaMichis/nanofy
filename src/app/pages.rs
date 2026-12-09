@@ -1,6 +1,7 @@
 //! Páginas: inicio, biblioteca, historial, búsqueda, playlist, álbum, artista, perfil y ajustes.
 
 use std::time::{Duration, Instant};
+use crate::app::widgets::hand;
 
 use egui::{pos2, vec2, Align, Button, Color32, CornerRadius, Label, Layout, Rect, RichText, Sense};
 
@@ -264,9 +265,7 @@ impl App {
             if let Some(l) = link {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let r = ui.add(Label::new(RichText::new(l).small().color(p.weak)).sense(Sense::click()));
-                    if r.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
+                    hand(&r);
                     clicked = r.clicked();
                 });
             }
@@ -848,9 +847,7 @@ impl App {
                 painter.rect_filled(track, CornerRadius::same(12), if dark { Color32::from_gray(17) } else { p.hover });
                 let knob_x = if on { l + 388.5 } else { l + 364.0 };
                 painter.circle_filled(pos2(knob_x, fy - 28.5), 10.0, if on { GREEN } else { Color32::from_gray(150) });
-                if tr.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                hand(&tr);
                 if tr.clicked() {
                     self.settings.home_recs = !on;
                     self.settings.save(&self.paths);
@@ -916,9 +913,7 @@ impl App {
         let g = ui.painter().layout_no_wrap(label.to_string(), font, color);
         let x = rect.center().x - g.size().x / 2.0;
         text_on_baseline(ui.painter(), pos2(x, rect.center().y + 5.7), g, color);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        hand(&resp);
         resp
     }
 
@@ -2239,9 +2234,7 @@ impl App {
                             ui.label(RichText::new(t("reintentando")).color(p.weak));
                         } else {
                             let r = ui.add(Label::new(RichText::new(t("Reintentar")).color(p.text)).sense(Sense::click()));
-                            if r.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
+                            hand(&r);
                             if r.clicked() {
                                 app.actions.push(Action::RetryList(id.clone()));
                             }
@@ -2270,7 +2263,6 @@ impl App {
                         header: true,
                         source: src,
                         editable_playlist: editable.then_some(id.as_str()),
-                        selectable: true,
                         select: true,
                         cols_w: None,
                         big: false,
@@ -2407,7 +2399,6 @@ impl App {
                         header: true,
                         source: src,
                         editable_playlist: None,
-                        selectable: true,
                         select: true,
                         cols_w: None,
                         big: false,

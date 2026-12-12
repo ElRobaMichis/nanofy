@@ -873,6 +873,8 @@ pub struct App {
     /// Si el sondeo remoto no responde, se restaura igualmente al vencer este plazo.
     restore_deadline: Option<Instant>,
     playback_saved_at: Instant,
+    /// Volumen distinto del guardado y desde cuándo (ver `persist_volume`).
+    volume_unsaved: Option<(u8, Instant)>,
     /// Cola de muestra (capturas): no se sobrescribe con la real.
     queue_frozen: bool,
     /// En una Jam (participante): la cola mostrada es la compartida de la sesión, no la de la
@@ -1442,6 +1444,7 @@ impl App {
             player_state_seen: false,
             restore_deadline: None,
             playback_saved_at: Instant::now(),
+            volume_unsaved: None,
             queue_frozen: false,
             jam_queue_active: false,
             soloist: Default::default(),
@@ -6443,6 +6446,9 @@ impl App {
         if self.player.state == PlayState::Playing && self.playback_saved_at.elapsed() > Duration::from_secs(30) {
             self.save_playback();
         }
+        // El volumen, poco después de dejar de moverlo: no solo al cerrar, que no llega a pasar si
+        // Windows se apaga o reinicia con la app abierta.
+        self.persist_volume(ctx);
         if let Some(t) = self.stall_test {
             if t.elapsed() > Duration::from_secs(6) {
                 self.stall_test = None;
@@ -8057,6 +8063,32 @@ impl App {
     }
 
     /// Guarda lo que suena aquí (pista, segundo, contexto, aleatorio, repetición y cola manual).
+    /// Guarda el volumen en los ajustes cuando lleva 2 s quieto en un valor distinto del guardado.
+    fn persist_volume(&mut self, ctx: &egui::Context) {
+        if self.ephemeral || self.volume_drag.is_some() {
+            return;
+        }
+        let pct = vol_raw_to_pct(self.player.volume).round() as u8;
+        if pct == self.settings.volume {
+            self.volume_unsaved = None;
+            return;
+        }
+        match self.volume_unsaved {
+            Some((p, since)) if p == pct => {
+                if since.elapsed() >= Duration::from_secs(2) {
+                    self.volume_unsaved = None;
+                    self.settings.volume = pct;
+                    self.settings.save(&self.paths);
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(500));
+                }
+            }
+            _ => {
+                self.volume_unsaved = Some((pct, Instant::now()));
+                ctx.request_repaint_after(Duration::from_millis(2100));
+            }
+        }
+    }
     fn save_playback(&mut self) {
         self.playback_saved_at = Instant::now();
         if self.ephemeral || self.restore_pending.is_some() || self.restore_wanted {

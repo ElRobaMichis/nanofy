@@ -1698,6 +1698,7 @@ impl App {
             "remote": self.player.remote.as_ref().map(|d| json!({"name": d.name, "id": d.id})),
             "liked": self.player.liked,
             "muted": self.player.volume == 0,
+            "volume_pct": (crate::config::vol_raw_to_pct(self.player.volume) * 10.0).round() / 10.0,
             "last_play": self.last_play.as_ref().map(|t| match t {
                 PlayTarget::Context { uri, track_uri, index, shuffle } => json!({"context_uri": uri, "track_uri": track_uri, "index": index, "shuffle": shuffle}),
                 PlayTarget::Tracks { uris, index, shuffle, context } => json!({"uris": uris, "index": index, "shuffle": shuffle, "context": context}),

@@ -1723,9 +1723,10 @@ async fn start(
     )
     .map_err(|e| e.to_string())?;
 
-    let initial_volume = cache
-        .volume()
-        .unwrap_or_else(|| vol_pct_to_raw(settings.volume as f32));
+    // El de los ajustes, no el de la caché de librespot: esa solo la actualiza este reproductor,
+    // así que con Soloist (o tras cambiarlo desde otro sitio) se quedaba viejo y en cada arranque
+    // pisaba el volumen que el usuario había dejado.
+    let initial_volume = vol_pct_to_raw(settings.volume as f32);
 
     let session_config = SessionConfig {
         device_id: settings.device_id.clone(),

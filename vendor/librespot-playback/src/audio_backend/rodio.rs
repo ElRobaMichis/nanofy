@@ -38,6 +38,22 @@ pub fn default_output() -> Option<(String, u32)> {
     Some((name, rate))
 }
 
+/// Nombre del dispositivo de salida predeterminado del sistema ahora mismo, sin abrirlo.
+pub fn default_output_name() -> Option<String> {
+    if crate::core::fault::no_output() {
+        return None;
+    }
+    cpal::default_host().default_output_device()?.name().ok()
+}
+
+/// ¿Sigue conectado el dispositivo de salida llamado `name`?
+pub fn output_device_present(name: &str) -> bool {
+    cpal::default_host()
+        .output_devices()
+        .map(|mut ds| ds.any(|d| d.name().ok().as_deref() == Some(name)))
+        .unwrap_or(false)
+}
+
 /// Nombre del dispositivo de la última salida abierta («Altavoces (Realtek(R) Audio)»), si ya
 /// se abrió alguna.
 pub fn output_device_name() -> Option<String> {

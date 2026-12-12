@@ -33,6 +33,49 @@ pub const KEY_URL: &str = "https://developer.spotify.com/dashboard/soloist";
 
 /// Reinicios seguidos antes de rendirse y volver al reproductor integrado (tras 2, 10 y 30 s).
 const RESTART_DELAYS: [u64; 3] = [2, 10, 30];
+/// Cada cuánto se mira el dispositivo de salida predeterminado de Windows (ver `DefaultWatch`).
+const DEFAULT_POLL: Duration = Duration::from_secs(1);
+/// Cuánto debe durar un predeterminado nuevo para tomarlo en serio: al conectar unos auriculares
+/// Bluetooth Windows puede pasar por varios antes de quedarse con uno.
+const DEFAULT_STABLE: Duration = Duration::from_millis(1500);
+
+/// Sigue el dispositivo de salida predeterminado y dice cuándo mudar Soloist a uno nuevo.
+#[derive(Default)]
+struct DefaultWatch {
+    known: Option<String>,
+    candidate: Option<(String, Instant)>,
+}
+
+impl DefaultWatch {
+    /// Con el predeterminado de ahora (`current`), `(de, a)` si hay que mudarse: el nuevo lleva
+    /// `DEFAULT_STABLE` y el anterior sigue conectado (`present`). Si el anterior desapareció
+    /// (se fueron los auriculares) no hace falta: Soloist se pasa solo al ver que muere.
+    fn observe(&mut self, current: Option<String>, now: Instant, present: impl Fn(&str) -> bool) -> Option<(String, String)> {
+        let current = current?;
+        let Some(known) = &self.known else {
+            self.known = Some(current);
+            return None;
+        };
+        if *known == current {
+            self.candidate = None;
+            return None;
+        }
+        match &self.candidate {
+            Some((c, since)) if *c == current => {
+                if now.duration_since(*since) < DEFAULT_STABLE {
+                    return None;
+                }
+            }
+            _ => {
+                self.candidate = Some((current, now));
+                return None;
+            }
+        }
+        self.candidate = None;
+        let from = self.known.replace(current.clone()).unwrap_or_default();
+        present(&from).then_some((from, current))
+    }
+}
 /// Lo que puede tardar Soloist en iniciar sesión tras arrancar o vincularse.
 const LOGIN_WAIT: Duration = Duration::from_secs(25);
 
@@ -549,6 +592,9 @@ impl Engine {
             match self.start_once().await {
                 Ok(()) => {
                     attempt = 0;
+                    let mut watch = DefaultWatch::default();
+                    let mut polled = Instant::now() - DEFAULT_POLL;
+                    let mut moved = false;
                     // Listo: se vigila hasta que se caiga o se pida pararlo.
                     loop {
                         tokio::select! {
@@ -557,6 +603,23 @@ impl Engine {
                         }
                         if !self.inner.wanted.load(Ordering::Relaxed) {
                             break;
+                        }
+                        // Soloist abre la salida una vez y solo la cambia si el dispositivo muere:
+                        // si Windows pasa a otro predeterminado (vuelven los auriculares), seguiría
+                        // sonando en el anterior. Se reinicia en el mismo punto para que lo siga.
+                        if polled.elapsed() >= DEFAULT_POLL {
+                            polled = Instant::now();
+                            let now = tokio::task::block_in_place(crate::backend::default_audio_output_name);
+                            let change = tokio::task::block_in_place(|| watch.observe(now, Instant::now(), crate::backend::audio_output_present));
+                            if let Some((from, to)) = change {
+                                if self.lock().mirror.now.is_some() {
+                                    log::info!("[soloist] la salida predeterminada pasa de «{from}» a «{to}»; se reinicia para usarla");
+                                    self.remember_resume();
+                                    self.stop_process();
+                                    moved = true;
+                                    break;
+                                }
+                            }
                         }
                         let dead = {
                             let mut st = self.lock();
@@ -570,7 +633,8 @@ impl Engine {
                             break;
                         }
                     }
-                    if !self.inner.wanted.load(Ordering::Relaxed) {
+                    if moved || !self.inner.wanted.load(Ordering::Relaxed) {
+                        // Mudanza de salida: se vuelve a arrancar ya, sin la espera de un fallo.
                         continue;
                     }
                 }
@@ -1361,6 +1425,30 @@ pub fn audio_info(uri: &str, codec: &str, bitrate: u32, sample_rate: u32, settin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sigue_al_predeterminado_nuevo() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let s = |x: &str| Some(x.to_string());
+        let all = |_: &str| true;
+        let mut w = DefaultWatch::default();
+        assert_eq!(w.observe(s("BT"), at(0), all), None);
+        // Se van los auriculares: Soloist se pasa solo (el anterior ya no existe).
+        assert_eq!(w.observe(s("Realtek"), at(1000), |n| n != "BT"), None);
+        assert_eq!(w.observe(s("Realtek"), at(3000), |n| n != "BT"), None);
+        // Vuelven: Realtek sigue ahí, así que hay que mudarse, pero solo si dura.
+        assert_eq!(w.observe(s("BT"), at(5000), all), None);
+        assert_eq!(w.observe(s("BT"), at(5500), all), None);
+        assert_eq!(w.observe(s("BT"), at(6600), all), Some(("Realtek".into(), "BT".into())));
+        assert_eq!(w.observe(s("BT"), at(9000), all), None);
+        // Un cambio que no dura (Windows pasando por otro) no cuenta; sin predeterminado, tampoco.
+        assert_eq!(w.observe(s("Manos libres"), at(10000), all), None);
+        assert_eq!(w.observe(s("BT"), at(11000), all), None);
+        assert_eq!(w.observe(None, at(12000), all), None);
+        assert_eq!(w.observe(s("Manos libres"), at(13000), all), None);
+        assert_eq!(w.observe(s("BT"), at(15000), all), None);
+    }
 
     #[test]
     fn track_from_soloist() {

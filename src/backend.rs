@@ -2270,6 +2270,16 @@ pub fn default_audio_output() -> Option<(String, u32)> {
     audio_backend::default_output()
 }
 
+/// Nombre del dispositivo de salida predeterminado del sistema (unos milisegundos).
+pub fn default_audio_output_name() -> Option<String> {
+    audio_backend::default_output_name()
+}
+
+/// ¿Sigue conectado el dispositivo de salida `name`? (Recorre los dispositivos: de vez en cuando.)
+pub fn audio_output_present(name: &str) -> bool {
+    audio_backend::output_device_present(name)
+}
+
 /// Nombre del dispositivo por el que sale el audio, si ya se abrió alguno.
 pub fn audio_output_name() -> Option<String> {
     audio_backend::output_device_name()

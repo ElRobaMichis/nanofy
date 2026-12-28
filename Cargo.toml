@@ -1,6 +1,6 @@
 [package]
 name = "nanofy"
-version = "1.38.5"
+version = "1.38.6"
 edition = "2021"
 description = "Cliente nativo y ligero de Spotify (Rust + egui + librespot)"
 license = "MIT"

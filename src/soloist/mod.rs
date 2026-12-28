@@ -76,6 +76,10 @@ impl DefaultWatch {
         present(&from).then_some((from, current))
     }
 }
+/// Lo que se espera, como poco, a que una carga recién pedida cambie el estado de Soloist.
+const LOAD_SETTLE: Duration = Duration::from_millis(600);
+/// Vacío más que esto tras pedirle una carga: no la encontró.
+const LOAD_EMPTY: Duration = Duration::from_millis(2500);
 /// Lo que puede tardar Soloist en iniciar sesión tras arrancar o vincularse.
 const LOGIN_WAIT: Duration = Duration::from_secs(25);
 
@@ -167,6 +171,49 @@ impl Mirror {
     }
 }
 
+/// Lo último que Soloist tuvo cargado. Sobrevive a que se quede vacío y a sus reinicios: con ello
+/// «reproducir» siempre tiene qué reproducir y una canción que ya no está en su playlist se retoma.
+#[derive(Clone, Debug, PartialEq)]
+struct Kept {
+    now: String,
+    context: Option<String>,
+    /// Las siguientes del contexto (lo añadido a mano sigue en la cola de la cuenta).
+    next: Vec<String>,
+    position_ms: u32,
+    duration_ms: u32,
+}
+
+impl Kept {
+    /// Lo que hay cargado ahora, o `None` si no hay nada (vale lo anterior). Al vaciarse, la cola y
+    /// el contexto pueden llegar vacíos antes que el estado: con la misma canción no borran.
+    fn of(m: &Mirror, prev: Option<&Kept>) -> Option<Kept> {
+        if m.status.is_empty() || m.status == "idle" {
+            return None;
+        }
+        let now = m.now.as_ref()?;
+        let prev = prev.filter(|p| p.now == now.uri);
+        let mut next: Vec<String> = m.next.iter().filter(|q| !q.queued).map(|q| q.uri.clone()).collect();
+        let mut context = m.context.clone().filter(|c| !c.is_empty());
+        if let Some(p) = prev {
+            if next.is_empty() {
+                next = p.next.clone();
+            }
+            context = context.or_else(|| p.context.clone());
+        }
+        Some(Kept { now: now.uri.clone(), context, next, position_ms: m.position(), duration_ms: now.duration_ms })
+    }
+
+    /// Todo ello como lista de pistas propia, que no depende de lo que traiga hoy el contexto.
+    fn tracks(&self) -> Vec<String> {
+        std::iter::once(&self.now).chain(self.next.iter().skip_while(|u| **u == self.now)).cloned().collect()
+    }
+
+    /// Dónde seguir: en su punto, o desde el principio si ya había terminado.
+    fn start_at(&self) -> u32 {
+        if self.duration_ms > 0 && self.position_ms.saturating_add(2000) >= self.duration_ms { 0 } else { self.position_ms }
+    }
+}
+
 struct State {
     status: Status,
     proc: Option<Process>,
@@ -183,6 +230,9 @@ struct State {
     pending: Option<Cmd>,
     /// Lo que sonaba al caerse, para retomarlo al volver.
     resume: Option<Cmd>,
+    /// La misma carga que `pending` (la de `remember_resume`) sin depender del contexto.
+    fallback: Option<Cmd>,
+    kept: Option<Kept>,
     queue_waiters: Vec<tokio::sync::oneshot::Sender<Value>>,
     /// Se pidió la cola entera: la próxima lista es completa aunque traiga 10.
     full_queue_pending: bool,
@@ -213,6 +263,14 @@ struct Inner {
     /// Sube con cada «actívalo» o «reintenta»: el fallo de un intento anterior (con otra clave)
     /// no anula lo que se pidió después.
     epoch: AtomicU64,
+    /// Sube con cada orden que cambia lo cargado: una carga anterior deja de vigilarse.
+    load_seq: AtomicU64,
+    /// La carga que se está comprobando (`watch_load`), o 0.
+    settling: AtomicU64,
+    /// Se pidió reproducir mientras tanto: se hace al terminar de comprobarla.
+    play_when_settled: AtomicBool,
+    /// Se quedó vacío mientras tanto y no se ha dicho a la interfaz.
+    stopped_quietly: AtomicBool,
 }
 
 enum Job {
@@ -250,6 +308,8 @@ impl Engine {
                     mirror: Mirror::default(),
                     pending: None,
                     resume: None,
+                    fallback: None,
+                    kept: None,
                     queue_waiters: Vec::new(),
                     full_queue_pending: false,
                 }),
@@ -264,6 +324,10 @@ impl Engine {
                 settings_applied: AtomicBool::new(false),
                 rt: Mutex::new(None),
                 epoch: AtomicU64::new(0),
+                load_seq: AtomicU64::new(0),
+                settling: AtomicU64::new(0),
+                play_when_settled: AtomicBool::new(false),
+                stopped_quietly: AtomicBool::new(false),
             }),
         };
         if let Some(b) = install::current(&engine.inner.dirs) {
@@ -518,6 +582,7 @@ impl Engine {
 
     fn stop_process(&self) {
         self.inner.gen.fetch_add(1, Ordering::Relaxed);
+        self.drop_load_watch();
         let (proc, _ws) = {
             let mut st = self.lock();
             st.zc_port = None;
@@ -574,6 +639,8 @@ impl Engine {
             st.settings.soloist = false;
             st.pending = None;
             st.resume = None;
+            st.fallback = None;
+            st.kept = None;
         }
         self.set_phase(Phase::Off, None);
     }
@@ -672,10 +739,15 @@ impl Engine {
         }
     }
 
-    /// Lo que sonaba, para retomarlo en su punto cuando Soloist vuelva.
+    /// Lo que sonaba, para retomarlo en su punto cuando Soloist vuelva. Solo si sonaba (o estaba en
+    /// pausa) aquí: inactivo cuenta lo de la cuenta, y cargarlo le quitaría la música al móvil. En
+    /// ese caso Soloist recupera solo lo que tenía en pausa.
     fn remember_resume(&self) {
         let mut st = self.lock();
         let m = &st.mirror;
+        if !m.active {
+            return;
+        }
         let Some(now) = m.now.clone() else { return };
         let playing = m.status == "playing" || m.status == "buffering";
         let pos = m.position();
@@ -685,7 +757,17 @@ impl Engine {
         };
         // `resume` carga en pausa: si sonaba, se reanuda después (ver `start_once`).
         st.resume = Some(if playing { Cmd::Play } else { Cmd::Pause });
-        st.pending.get_or_insert(cmd);
+        if st.pending.is_none() {
+            st.fallback = st.kept.as_ref().filter(|k| k.now == now.uri).map(|k| Cmd::LoadTracks {
+                uris: k.tracks(),
+                index: Some(0),
+                shuffle: false,
+                resume: Some(pos),
+                first: None,
+                context: k.context.clone(),
+            });
+            st.pending = Some(cmd);
+        }
     }
 
     /// Arranca, conecta, vincula si hace falta y aplica los ajustes.
@@ -784,7 +866,7 @@ impl Engine {
             if let Some(s) = self.session_soon(Duration::from_secs(30)).await {
                 let _ = self.handle(cmd, &s).await;
                 if let Some(Cmd::Play) = resume {
-                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    // Espera a que la carga esté comprobada (`watch_load`).
                     let _ = self.handle(Cmd::Play, &s).await;
                 }
             }
@@ -1021,6 +1103,17 @@ impl Engine {
             "error" => log::warn!("[soloist] {}", v["message"].as_str().unwrap_or_default()),
             _ => {}
         }
+        if matches!(kind, "playback_state" | "track_changed" | "context_changed" | "playback_changed" | "queue_changed" | "queue") {
+            self.keep();
+        }
+    }
+
+    /// Guarda lo que hay cargado (`Kept`), si hay algo.
+    fn keep(&self) {
+        let mut st = self.lock();
+        if let Some(k) = Kept::of(&st.mirror, st.kept.as_ref()) {
+            st.kept = Some(k);
+        }
     }
 
     /// Manda un evento a la interfaz solo si Soloist es el dispositivo activo. Inactivo, Soloist
@@ -1081,6 +1174,8 @@ impl Engine {
     }
 
     fn status_changed(&self, s: &str) {
+        // Antes de quedarse vacío: su punto de ahora.
+        self.keep();
         let (pos, changed) = {
             let mut st = self.lock();
             let pos = st.mirror.position();
@@ -1097,6 +1192,11 @@ impl Engine {
             "playing" => Event::Playing { position_ms: pos },
             "paused" => Event::Paused { position_ms: pos },
             "buffering" => Event::Loading,
+            // Recién pedida una carga, quedarse vacío no es parar: `watch_load` decide.
+            "idle" if self.inner.settling.load(Ordering::Relaxed) != 0 => {
+                self.inner.stopped_quietly.store(true, Ordering::Relaxed);
+                return;
+            }
             "idle" => Event::Stopped,
             _ => return,
         };
@@ -1159,6 +1259,133 @@ impl Engine {
         self.lock().status.device_id.clone()
     }
 
+    /// Deja de comprobar la carga en curso: manda otra orden.
+    fn drop_load_watch(&self) {
+        self.inner.load_seq.fetch_add(1, Ordering::Relaxed);
+        self.inner.settling.store(0, Ordering::Relaxed);
+        self.inner.play_when_settled.store(false, Ordering::Relaxed);
+        if self.inner.stopped_quietly.swap(false, Ordering::Relaxed) {
+            self.emit(Event::Stopped);
+        }
+    }
+
+    fn settling(&self) -> bool {
+        self.inner.settling.load(Ordering::Relaxed) != 0
+    }
+
+    /// Empieza una carga (antes de mandarla): su número, para `watch_load`.
+    fn begin_load(&self) -> u64 {
+        let seq = self.inner.load_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.inner.stopped_quietly.store(false, Ordering::Relaxed);
+        self.inner.play_when_settled.store(false, Ordering::Relaxed);
+        self.inner.settling.store(seq, Ordering::Relaxed);
+        seq
+    }
+
+    /// Comprueba que la carga `seq` deja algo cargado. Si se pide una canción que ya no está en su
+    /// playlist (las de Spotify cambian: «Descubrimiento semanal», cada lunes), Soloist acepta la
+    /// orden, no la encuentra y se queda vacío sin decir nada; en ese estado «reproducir» tampoco
+    /// hace nada. Entonces se carga `fallback` (lista de pistas propia) o, si no hay, se le pide a
+    /// la interfaz, que tiene la lista que se pulsó (`Event::LoadEmpty`).
+    fn watch_load(&self, seq: u64, load: Cmd, before: Option<String>, fallback: Option<Cmd>, session: &Session) {
+        let (me, session) = (self.clone(), session.clone());
+        tokio::spawn(async move {
+            let mut loaded = me.settled(seq, &load, before).await;
+            let mut handed_over = false;
+            if !loaded {
+                let by_track = matches!(load, Cmd::LoadContext { ref track_uri, index, .. } if track_uri.is_some() || index.is_some());
+                match (fallback, me.device_id()) {
+                    (Some(Cmd::LoadTracks { uris, index, shuffle, resume, context, .. }), Some(dev)) if me.current(seq) => {
+                        log::warn!("[soloist] la canción ya no está en su lista: se retoma con las {} pistas que había", uris.len());
+                        let p = web::Play { context: context.as_deref(), tracks: Some(&uris), track_uri: None, index, shuffle, paused_at: resume, seek_to: None };
+                        match web::connect_command(&session, &dev, &web::play_cmd(&p)).await {
+                            Ok(()) => loaded = me.settled(seq, &load, None).await,
+                            Err(e) => log::warn!("[soloist] no se pudo retomar: {e}"),
+                        }
+                    }
+                    _ if by_track && me.current(seq) => {
+                        log::warn!("[soloist] se quedó vacío: la canción pedida ya no está en su lista");
+                        handed_over = true;
+                    }
+                    _ => {}
+                }
+            }
+            if me.inner.settling.compare_exchange(seq, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+                return;
+            }
+            let stopped = me.inner.stopped_quietly.swap(false, Ordering::Relaxed);
+            let play = me.inner.play_when_settled.swap(false, Ordering::Relaxed);
+            if handed_over {
+                me.inner.ui.send(Msg::Backend(Event::LoadEmpty(Box::new(load))));
+            } else if stopped && !loaded {
+                me.emit(Event::Stopped);
+            } else if play {
+                if let Some(ws) = me.ws() {
+                    ws.cmd("play", json!({}));
+                }
+            }
+        });
+    }
+
+    fn current(&self, seq: u64) -> bool {
+        self.inner.load_seq.load(Ordering::Relaxed) == seq
+    }
+
+    /// Espera el resultado de una carga: `false` si Soloist se queda vacío. `before`: lo que había
+    /// cargado al pedirla. Si entretanto manda otra orden, no hay nada que decir (`true`).
+    async fn settled(&self, seq: u64, load: &Cmd, before: Option<String>) -> bool {
+        let wanted = match load {
+            Cmd::LoadContext { track_uri, .. } => track_uri.clone(),
+            Cmd::LoadTracks { uris, index, .. } => index.and_then(|i| uris.get(i as usize)).cloned(),
+            _ => None,
+        };
+        let start = Instant::now();
+        let mut asked = false;
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if !self.current(seq) {
+                return true;
+            }
+            let (idle, now) = {
+                let st = self.lock();
+                (matches!(st.mirror.status.as_str(), "" | "idle"), st.mirror.now.as_ref().map(|n| n.uri.clone()))
+            };
+            let t = start.elapsed();
+            if !idle && t >= LOAD_SETTLE && (now == wanted || now != before || t >= LOAD_EMPTY) {
+                return true;
+            }
+            if idle && !asked && t >= LOAD_EMPTY / 2 {
+                asked = true;
+                if let Some(ws) = self.ws() {
+                    ws.cmd("get_state", json!({}));
+                }
+            }
+            if idle && t >= LOAD_EMPTY {
+                return false;
+            }
+        }
+    }
+
+    /// «Reproducir» con Soloist vacío no hace nada: se vuelve a cargar lo último que tuvo, sonando.
+    /// `false` si no hacía falta (o no hay qué cargar).
+    async fn revive(&self, session: &Session, dev: &str) -> Result<bool, String> {
+        let kept = {
+            let st = self.lock();
+            st.kept.clone().filter(|_| st.mirror.status == "idle")
+        };
+        let Some(k) = kept else { return Ok(false) };
+        let uris = k.tracks();
+        log::info!("[soloist] estaba vacío: se carga lo último que tuvo ({} pistas)", uris.len());
+        let p = web::Play { context: k.context.as_deref(), tracks: Some(&uris), track_uri: None, index: Some(0), shuffle: false, paused_at: None, seek_to: Some(k.start_at()) };
+        web::connect_command(session, dev, &web::play_cmd(&p)).await?;
+        // La barra puede enseñar otra (una carga que no llegó): para el motor no hay canción nueva.
+        let now = self.lock().mirror.now.clone().filter(|n| n.uri == k.now);
+        if let Some(n) = now {
+            self.emit(Event::TrackChanged(n));
+        }
+        Ok(true)
+    }
+
     /// Una orden de reproducción de la interfaz, en Soloist. Mientras arranca, las cargas se
     /// guardan (la última) y se hacen al quedar listo.
     pub async fn handle(&self, cmd: Cmd, session: &Session) -> Result<(), String> {
@@ -1172,6 +1399,7 @@ impl Engine {
                     let mut st = self.lock();
                     st.pending = Some(cmd);
                     st.resume = None;
+                    st.fallback = None;
                 }
                 Cmd::Play | Cmd::PlayPause => {
                     let mut st = self.lock();
@@ -1184,20 +1412,32 @@ impl Engine {
             return Ok(());
         };
         match cmd {
+            // Con una carga recién pedida: en cuanto se sepa que está.
+            Cmd::Play | Cmd::Reload if self.settling() => self.inner.play_when_settled.store(true, Ordering::Relaxed),
             Cmd::Play | Cmd::Reload => {
-                ws.cmd("play", json!({}));
+                if !self.revive(session, &dev).await? {
+                    ws.cmd("play", json!({}));
+                }
             }
             Cmd::Pause => {
+                self.drop_load_watch();
                 ws.cmd("pause", json!({}));
             }
             Cmd::PlayPause => {
-                let playing = matches!(self.lock().mirror.status.as_str(), "playing" | "buffering");
-                ws.cmd(if playing { "pause" } else { "play" }, json!({}));
+                let playing = self.settling() || matches!(self.lock().mirror.status.as_str(), "playing" | "buffering");
+                if playing {
+                    self.drop_load_watch();
+                    ws.cmd("pause", json!({}));
+                } else if !self.revive(session, &dev).await? {
+                    ws.cmd("play", json!({}));
+                }
             }
             Cmd::Next { .. } | Cmd::DjJump => {
+                self.drop_load_watch();
                 ws.cmd("skip_next", json!({}));
             }
             Cmd::Prev => {
+                self.drop_load_watch();
                 ws.cmd("skip_prev", json!({}));
             }
             Cmd::Seek(ms) => {
@@ -1222,19 +1462,34 @@ impl Engine {
                 }
             }
             Cmd::TransferHere | Cmd::ResumeSession => {
+                self.drop_load_watch();
                 let ok = web::transfer_to(session, &dev).await;
                 if let Cmd::ResumeSession = cmd {
                     self.inner.ui.send(Msg::Backend(Event::SessionResumed(ok.is_ok())));
                 }
                 ok?;
             }
-            Cmd::LoadContext { uri, track_uri, index, shuffle, resume, .. } => {
-                let p = web::Play { context: Some(&uri), tracks: None, track_uri: track_uri.as_deref(), index, shuffle, paused_at: resume, seek_to: None };
-                web::connect_command(session, &dev, &web::play_cmd(&p)).await?;
-            }
-            Cmd::LoadTracks { uris, index, shuffle, resume, context, .. } => {
-                let p = web::Play { context: context.as_deref(), tracks: Some(&uris), track_uri: None, index, shuffle, paused_at: resume, seek_to: None };
-                web::connect_command(session, &dev, &web::play_cmd(&p)).await?;
+            Cmd::LoadContext { .. } | Cmd::LoadTracks { .. } => {
+                let (fallback, before) = {
+                    let mut st = self.lock();
+                    (st.fallback.take(), st.mirror.now.as_ref().map(|n| n.uri.clone()))
+                };
+                let seq = self.begin_load();
+                let p = match &cmd {
+                    Cmd::LoadContext { uri, track_uri, index, shuffle, resume, .. } => {
+                        web::Play { context: Some(uri), tracks: None, track_uri: track_uri.as_deref(), index: *index, shuffle: *shuffle, paused_at: *resume, seek_to: None }
+                    }
+                    Cmd::LoadTracks { uris, index, shuffle, resume, context, .. } => {
+                        web::Play { context: context.as_deref(), tracks: Some(uris), track_uri: None, index: *index, shuffle: *shuffle, paused_at: *resume, seek_to: None }
+                    }
+                    _ => return Ok(()),
+                };
+                let sent = web::connect_command(session, &dev, &web::play_cmd(&p)).await;
+                if let Err(e) = sent {
+                    self.drop_load_watch();
+                    return Err(e);
+                }
+                self.watch_load(seq, cmd, before, fallback, session);
             }
             Cmd::MoveNext { uri, before, after } => {
                 self.edit_queue(session, &dev, |next| {
@@ -1448,6 +1703,36 @@ mod tests {
         assert_eq!(w.observe(None, at(12000), all), None);
         assert_eq!(w.observe(s("Manos libres"), at(13000), all), None);
         assert_eq!(w.observe(s("BT"), at(15000), all), None);
+    }
+
+    fn song(uri: &str) -> NowPlaying {
+        now_playing(&json!({"uri": uri, "decorations": {"playback": {"duration_ms": 200_000}}})).unwrap()
+    }
+
+    fn item(uri: &str, queued: bool) -> QueueItem {
+        QueueItem { uri: uri.into(), uid: String::new(), queued }
+    }
+
+    #[test]
+    fn guarda_lo_ultimo_cargado() {
+        let mut m = Mirror { now: Some(song("spotify:track:a")), context: Some("spotify:playlist:p".into()), status: "paused".into(), position_ms: 34_758, ..Default::default() };
+        m.next = vec![item("spotify:track:q", true), item("spotify:track:b", false), item("spotify:track:c", false)];
+        let k = Kept::of(&m, None).unwrap();
+        // Lo añadido a mano no: sigue en la cola de la cuenta.
+        assert_eq!(k.tracks(), ["spotify:track:a", "spotify:track:b", "spotify:track:c"]);
+        assert_eq!((k.context.as_deref(), k.start_at()), (Some("spotify:playlist:p"), 34_758));
+        // Al vaciarse, la cola y el contexto llegan vacíos antes que el estado.
+        m.next.clear();
+        m.context = Some(String::new());
+        assert_eq!(Kept::of(&m, Some(&k)), Some(k.clone()));
+        m.status = "idle".into();
+        assert_eq!(Kept::of(&m, Some(&k)), None);
+        // Otra canción sin siguientes no hereda las de la anterior.
+        m.status = "playing".into();
+        m.now = Some(song("spotify:track:z"));
+        assert_eq!(Kept::of(&m, Some(&k)).unwrap().tracks(), ["spotify:track:z"]);
+        // Terminada: desde el principio.
+        assert_eq!(Kept { position_ms: 199_000, ..k }.start_at(), 0);
     }
 
     #[test]

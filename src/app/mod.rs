@@ -435,6 +435,10 @@ const PLAYLISTS_WEB_SECS: u64 = 24 * 3600;
 /// Una carga de playlist sin noticias (ni un lote) durante esto se da por perdida (un hilo
 /// colgado, una respuesta que no llegará) y deja pasar otra de la misma playlist.
 const PL_INFLIGHT_STALE: Duration = Duration::from_secs(60);
+/// Las playlists que hace Spotify (Descubrimiento semanal, mixes diarios…) cambian solas y sin
+/// avisar: con la app abierta de un día para otro, su página se vuelve a pedir pasado esto. Las
+/// demás avisan de sus cambios.
+const SPOTIFY_LIST_STALE: Duration = Duration::from_secs(30 * 60);
 /// Me gusta se recarga entera como mucho cada tanto: en medio basta con lo reciente (1-2
 /// páginas) y la cuenta de Spotify, que delata lo quitado en otro dispositivo.
 const LIKED_FULL_SYNC_SECS: u64 = 7 * 24 * 3600;
@@ -778,6 +782,8 @@ pub struct App {
     /// `load_playlist`, que nunca lanza una segunda de la misma: dos a la vez mezclaban sus lotes
     /// en la lista, y lo guardado en disco quedaba con pistas repetidas o cortado.
     pl_inflight: HashMap<String, Instant>,
+    /// Cuándo se pidió por última vez cada playlist (ver `SPOTIFY_LIST_STALE`).
+    pl_asked_at: HashMap<String, Instant>,
     /// Playlists que se vuelven a cargar en cuanto termine la que está en vuelo: una edición o
     /// una recarga forzada llegó mientras corría y lo que esa trae puede ser de antes del cambio.
     pl_rerun: HashSet<String>,
@@ -1405,6 +1411,7 @@ impl App {
             warm_seq: 0,
             list_retry: HashMap::new(),
             pl_inflight: HashMap::new(),
+            pl_asked_at: HashMap::new(),
             pl_rerun: HashSet::new(),
             pl_snap: HashMap::new(),
             pl_copy_info: HashMap::new(),
@@ -3099,6 +3106,7 @@ impl App {
         }
         self.requested.insert(format!("pl:{id}"));
         self.pl_inflight.insert(id.to_string(), Instant::now());
+        self.pl_asked_at.insert(id.to_string(), Instant::now());
         let req = Req::PlaylistTracks(id.to_string());
         if prio {
             self.api.send_priority(req);
@@ -3296,7 +3304,14 @@ impl App {
         if self.warming.contains_key(id) {
             return;
         }
-        if self.requested.contains(&format!("pl:{id}")) || self.skip_unchanged(id) {
+        if self.requested.contains(&format!("pl:{id}")) {
+            let old = id.starts_with("37i9dQZ") && self.pl_asked_at.get(id).is_some_and(|t| t.elapsed() >= SPOTIFY_LIST_STALE);
+            if old && !self.list_retry.contains_key(id) {
+                self.load_playlist(id, false, false);
+            }
+            return;
+        }
+        if self.skip_unchanged(id) {
             return;
         }
         self.request_list(id);
@@ -3839,7 +3854,14 @@ impl App {
         ) {
             // Lo pedido ya llegó al reproductor: a partir de aquí, si la conexión cae, se retoma
             // desde donde suene, no desde donde se pidió.
-            self.pending_load = None;
+            let asked = self.pending_load.take();
+            match e {
+                // Con Soloist, parada sin haber sonado: se canceló antes de cargar. Sigue en la
+                // barra, así que reproducir la vuelve a pedir.
+                Event::Stopped if asked.is_some() && self.soloist_routes() => self.stuck_load = asked,
+                Event::Playing { .. } => self.stuck_load = None,
+                _ => {}
+            }
         }
         match e {
             Event::Status(s) if s == crate::backend::RECONNECTING => match self.reconnect.as_mut() {
@@ -4381,6 +4403,7 @@ impl App {
             }
             Event::AudioFormat(info) => self.player.audio = Some(info),
             Event::Soloist(st) => self.on_soloist(st),
+            Event::LoadEmpty(load) => self.on_load_empty(*load),
             Event::EngineQueue { current, next, queued } => {
                 // La cola que cuenta Soloist (entera, con lo añadido a mano marcado) manda sobre la
                 // del Web API, como la de una Jam.
@@ -8167,6 +8190,43 @@ impl App {
         }
     }
 
+    /// Soloist no encontró la canción en su playlist o álbum (cambió después de cargar la página):
+    /// se pide como la lista de pistas que se ve o, si no la tenemos, ella sola. Y la página, al día.
+    fn on_load_empty(&mut self, load: Cmd) {
+        if self.player.remote.is_some() {
+            return;
+        }
+        let Cmd::LoadContext { uri, track_uri, shuffle, resume, first, .. } = &load else { return };
+        let again = self.as_track_list(&load).or_else(|| {
+            track_uri.clone().map(|u| Cmd::LoadTracks {
+                uris: vec![u],
+                index: Some(0),
+                shuffle: *shuffle,
+                resume: *resume,
+                first: first.clone(),
+                context: Some(uri.clone()),
+            })
+        });
+        let paused = resume.is_some();
+        if let Some((key, CtxKind::Playlist)) = ctx_list_key(uri) {
+            if self.lists.contains_key(&key) {
+                self.load_playlist(&key, false, true);
+            }
+        }
+        // En una Jam, volver a pedirla la repetiría para todos.
+        let Some(cmd) = again.filter(|_| self.jam.is_none()) else {
+            self.player.state = PlayState::Stopped;
+            self.media_dirty = true;
+            return;
+        };
+        log::info!("[reproducción] la canción ya no está en su lista: se pide como lista de pistas");
+        self.pending_load = Some(cmd.clone());
+        self.load_watch = None;
+        self.backend.send(cmd);
+        self.player.state = if paused { PlayState::Paused } else { PlayState::Loading };
+        self.media_dirty = true;
+    }
+
     fn as_track_list(&self, cmd: &Cmd) -> Option<Cmd> {
         let Cmd::LoadContext { uri, track_uri, index, shuffle, resume, first } = cmd else { return None };
         // La misma correspondencia contexto → lista que la cola del contexto (también «Me
@@ -8527,6 +8587,8 @@ impl App {
                     }
                     self.backend.send(Cmd::Play)
                 }
+                // La que se dejó de esperar sigue en la barra: reproducir es [Reintentar].
+                PlayState::Stopped if self.stuck_load.is_some() => self.retry_stuck_load(),
                 _ => {
                     // Cargando: lo normal es que esto la pause (también el intento de seguir
                     // tras un corte de red, que entonces ya no se reanuda solo).

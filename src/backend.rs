@@ -317,6 +317,8 @@ pub enum Event {
     Narration(Option<Narration>),
     /// Estado del motor Soloist. Listo, su id es «este equipo» para la interfaz.
     Soloist(crate::soloist::Status),
+    /// Soloist aceptó esta carga y se quedó vacío: la canción pedida ya no está en su lista.
+    LoadEmpty(Box<Cmd>),
     /// Cola de Soloist (pista actual y siguientes, por uri; `queued`, las añadidas a mano).
     EngineQueue { current: String, next: Vec<String>, queued: Vec<String> },
 }
